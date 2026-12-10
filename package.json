@@ -1,0 +1,28 @@
+{
+  "name": "@kn1ghtmere/shelly",
+  "version": "0.1.0",
+  "description": "A beginner-friendly shell you talk to in plain English.",
+  "repository": {
+    "type": "git",
+    "url": "https://github.com/Kn1ghtmere/shelly.git"
+  },
+  "homepage": "https://github.com/Kn1ghtmere/shelly#readme",
+  "bugs": {
+    "url": "https://github.com/Kn1ghtmere/shelly/issues"
+  },
+  "engines": {
+    "node": ">=16"
+  },
+  "bin": {
+    "shelly": "bin/shelly.js"
+  },
+  "files": [
+    "README.md",
+    "bin/shelly.js",
+    "shelly/**/*.py",
+    "shelly/data/*.toml"
+  ],
+  "publishConfig": {
+    "access": "public"
+  }
+}

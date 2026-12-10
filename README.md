@@ -7,6 +7,28 @@ A beginner-friendly shell you talk to in plain English.
 
 Needs Python 3.11+.
 
+## Install with npm or pnpm
+
+After the npm package has been published, install it with Node.js and Python
+3.11 or newer:
+
+    npm install --global @kn1ghtmere/shelly
+
+Or with pnpm:
+
+    pnpm add --global @kn1ghtmere/shelly
+
+Then start it with:
+
+    shelly
+
+The package name is scoped because the unscoped npm name `shelly` is already
+used by an unrelated project. `npm` and `pnpm` install packages from the same
+registry.
+
+To publish a new release, authenticate with npm and run `npm publish` from the
+project directory.
+
 ## Install on another device
 
 ### Linux (Fedora, Ubuntu, Debian)
