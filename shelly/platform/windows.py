@@ -10,6 +10,7 @@ from pathlib import Path
 from .base import InstalledApp, Platform, PlatformError
 
 _NO_WINDOW = getattr(subprocess, "CREATE_NO_WINDOW", 0)
+_DETACHED_PROCESS = getattr(subprocess, "DETACHED_PROCESS", 0x00000008)
 
 # Windows virtual-key codes for the media and volume keys.
 _VK_MEDIA = {"play": 0xB3, "pause": 0xB3, "stop": 0xB2, "next": 0xB0, "previous": 0xB1}
@@ -116,15 +117,21 @@ ConvertTo-Json -InputObject @($apps) -Compress
                     _add_detected_app(apps, str(name), path)
 
     def open_app(self, name: str) -> None:
+        found = shutil.which(name)
+        if found:
+            subprocess.Popen(
+                [found],
+                stdin=subprocess.DEVNULL,
+                stdout=subprocess.DEVNULL,
+                stderr=subprocess.DEVNULL,
+                creationflags=_DETACHED_PROCESS,
+            )
+            return
         try:
             os.startfile(name)  # type: ignore[attr-defined]
             return
         except OSError:
-            pass
-        found = shutil.which(name)
-        if not found:
             raise PlatformError(f"I couldn't start '{name}'. Is it installed?")
-        subprocess.Popen([found])
 
     def open_url_in(self, app: str, url: str) -> None:
         exe = _find_exe(app)

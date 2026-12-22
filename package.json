@@ -24,5 +24,8 @@
   ],
   "publishConfig": {
     "access": "public"
+  },
+  "dependencies": {
+    "@kn1ghtmere/shelly": "^0.1.0"
   }
 }

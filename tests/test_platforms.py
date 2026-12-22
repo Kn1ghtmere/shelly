@@ -62,6 +62,37 @@ def test_windows_close_when_not_running(monkeypatch):
         windows.WindowsPlatform().close_app("notepad")
 
 
+def test_windows_console_app_launch_is_detached(monkeypatch):
+    calls = []
+
+    def startfile(name):
+        pytest.fail("PATH command should launch without using the shell")
+
+    monkeypatch.setattr(windows.os, "startfile", startfile, raising=False)
+    monkeypatch.setattr(windows.shutil, "which", lambda name: r"C:\VS Code\bin\code.cmd")
+    monkeypatch.setattr(windows.subprocess, "Popen", lambda *args, **kwargs: calls.append((args, kwargs)))
+
+    windows.WindowsPlatform().open_app("code")
+
+    assert calls[0][0] == ([r"C:\VS Code\bin\code.cmd"],)
+    assert calls[0][1] == {
+        "stdin": windows.subprocess.DEVNULL,
+        "stdout": windows.subprocess.DEVNULL,
+        "stderr": windows.subprocess.DEVNULL,
+        "creationflags": windows._DETACHED_PROCESS,
+    }
+
+
+def test_windows_app_uses_shell_when_not_on_path(monkeypatch):
+    opened = []
+    monkeypatch.setattr(windows.shutil, "which", lambda name: None)
+    monkeypatch.setattr(windows.os, "startfile", opened.append, raising=False)
+
+    windows.WindowsPlatform().open_app("calculator")
+
+    assert opened == ["calculator"]
+
+
 def test_windows_trash_uses_the_recycle_bin(monkeypatch, tmp_path):
     run = Runner()
     monkeypatch.setattr(windows.subprocess, "run", run)
