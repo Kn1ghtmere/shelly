@@ -220,3 +220,83 @@ def remove_user_section(name: str, file: Path | None = None) -> bool:
     file.write_text(text + "\n" if text else "", encoding="utf-8")
     set_book(None)
     return True
+
+
+def update_user_app_settings(
+    name: str, *, browser: bool, search_url: str | None, file: Path | None = None
+) -> bool:
+    """Update the browser role and search action without rewriting other app entries."""
+    file = file or USER_FILE
+    if not file.exists():
+        return False
+    lines = file.read_text(encoding="utf-8").splitlines(keepends=True)
+    wanted = name.lower()
+    start = next((i for i, line in enumerate(lines) if _table_name(line) == wanted), None)
+    if start is None:
+        return False
+
+    section_end = len(lines)
+    for i in range(start + 1, len(lines)):
+        table = _table_name(lines[i])
+        if table is not None and not table.startswith(wanted + "."):
+            section_end = i
+            break
+
+    base_end = next(
+        (i for i in range(start + 1, section_end) if _table_name(lines[i]) is not None),
+        section_end,
+    )
+    base = lines[start:base_end]
+    role_line = next(
+        (i for i, line in enumerate(base[1:], start=start + 1)
+         if re.match(r"^\s*role\s*=", line)),
+        None,
+    )
+    if browser:
+        role = f"role = {_toml_string('browser')}\n"
+        if role_line is None:
+            base.append(role)
+        else:
+            base[role_line - start] = role
+    elif role_line is not None:
+        del base[role_line - start]
+    lines[start:base_end] = base
+    section_end += len(base) - (base_end - start)
+
+    actions_name = wanted + ".actions"
+    actions_start = next(
+        (i for i in range(start + 1, section_end) if _table_name(lines[i]) == actions_name),
+        None,
+    )
+    if actions_start is None and search_url is not None:
+        if section_end > 0 and lines[section_end - 1].strip():
+            lines.insert(section_end, "\n")
+            section_end += 1
+        lines[section_end:section_end] = [
+            f"[{_toml_key(name)}.actions]\n",
+            f"search = {_toml_string(search_url)}\n",
+        ]
+    elif actions_start is not None:
+        actions_end = next(
+            (i for i in range(actions_start + 1, section_end)
+             if (table := _table_name(lines[i])) is not None and table != actions_name),
+            section_end,
+        )
+        search_line = next(
+            (i for i in range(actions_start + 1, actions_end)
+             if re.match(r'^\s*"?search"?\s*=', lines[i])),
+            None,
+        )
+        if search_url is None:
+            if search_line is not None:
+                del lines[search_line]
+        else:
+            replacement = f"search = {_toml_string(search_url)}\n"
+            if search_line is None:
+                lines.insert(actions_end, replacement)
+            else:
+                lines[search_line] = replacement
+
+    file.write_text("".join(lines), encoding="utf-8")
+    set_book(None)
+    return True

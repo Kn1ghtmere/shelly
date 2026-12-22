@@ -1,5 +1,6 @@
 import json
 import subprocess
+import sys
 from pathlib import Path, PurePosixPath
 import pytest
 
@@ -91,6 +92,59 @@ def test_windows_app_uses_shell_when_not_on_path(monkeypatch):
     windows.WindowsPlatform().open_app("calculator")
 
     assert opened == ["calculator"]
+
+
+def test_windows_uninstall_uses_registry_command_without_shell(monkeypatch):
+    class Key:
+        def __init__(self, values=None, children=None):
+            self.values = values or {}
+            self.children = children or []
+
+        def __enter__(self):
+            return self
+
+        def __exit__(self, *args):
+            return False
+
+    entry = Key({
+        "DisplayName": "Brave",
+        "UninstallString": '"C:\\Windows\\System32\\msiexec.exe" /I{BRAVE-ID}',
+        "DisplayIcon": r"C:\Program Files\Brave\brave.exe",
+    })
+    root = Key(children=["BraveEntry"])
+
+    class Winreg:
+        HKEY_CURRENT_USER = 1
+        HKEY_LOCAL_MACHINE = 2
+
+        @staticmethod
+        def OpenKey(hive, key):
+            if key.endswith("Uninstall"):
+                return root if hive == 1 else Key()
+            if key == "BraveEntry":
+                return entry
+            raise OSError
+
+        @staticmethod
+        def EnumKey(key, index):
+            if index >= len(key.children):
+                raise OSError
+            return key.children[index]
+
+        @staticmethod
+        def QueryValueEx(key, name):
+            if name not in key.values:
+                raise OSError
+            return key.values[name], 1
+
+    calls = []
+    monkeypatch.setitem(sys.modules, "winreg", Winreg)
+    monkeypatch.setattr(windows.subprocess, "Popen", lambda *args, **kwargs: calls.append((args, kwargs)))
+
+    windows.WindowsPlatform().uninstall_app("brave", "brave", "brave.exe")
+
+    assert calls[0][0] == (["C:\\Windows\\System32\\msiexec.exe", "/x{BRAVE-ID}"],)
+    assert calls[0][1]["creationflags"] == windows._DETACHED_PROCESS
 
 
 def test_windows_trash_uses_the_recycle_bin(monkeypatch, tmp_path):

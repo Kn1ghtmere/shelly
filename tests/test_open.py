@@ -51,6 +51,13 @@ def test_desktop_app_uses_platform_name(fake):
     assert fake.apps == ["chrome", "Google Chrome"]
 
 
+def test_open_multiple_apps_without_repeating_open(fake):
+    result = run_line("open brave and chrome")
+
+    assert result.ok
+    assert fake.apps == ["brave", "chrome"]
+
+
 def test_desktop_app_without_actions_rejects_extra_words(fake):
     result = run_line("open calculator play lofi")
     assert not result.ok

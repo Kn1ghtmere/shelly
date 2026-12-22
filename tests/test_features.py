@@ -183,6 +183,16 @@ def test_system_volume(fake):
     assert fake.volumes == [(30, False)]
 
 
+def test_volume_number_is_not_a_listing_selection(work, fake):
+    (work / "item.txt").write_text("x")
+    run_line("list")
+
+    result = run_line("volume 50")
+
+    assert result.ok
+    assert fake.volumes == [(50, False)]
+
+
 def test_volume_without_a_number(fake):
     assert "0 to 100" in run_line("volume").message
 
@@ -217,6 +227,74 @@ def test_delete_asks_first(work, fake):
     result = run_line("delete a.txt")
     assert result.ask.prompt == "Move 'a.txt' to the trash?"
     assert (work / "a.txt").exists()
+
+
+def test_delete_known_app_asks_before_uninstalling(work, fake):
+    result = run_line("delete brave")
+
+    assert result.ask is not None
+    assert "Uninstall brave" in result.ask.prompt
+    assert fake.uninstalled == []
+    confirmed = answer(result.ask, "yes")
+    assert confirmed.ok
+    assert fake.uninstalled == [("brave", "brave", "brave.exe")]
+
+
+def test_delete_known_app_asks_which_when_a_file_has_the_same_name(work, fake):
+    (work / "brave").write_text("keep")
+
+    result = run_line("delete brave")
+
+    assert result.ask.hint == "app / file or folder"
+    file_choice = answer(result.ask, "file")
+    assert "Move 'brave' to the trash?" == file_choice.ask.prompt
+    assert not answer(file_choice.ask, "no").ok
+    assert (work / "brave").read_text() == "keep"
+    assert fake.uninstalled == []
+
+
+def test_delete_known_app_asks_which_when_a_folder_has_the_same_name(work, fake):
+    (work / "brave").mkdir()
+
+    result = run_line("delete brave")
+
+    assert result.ask.hint == "app / file or folder"
+    assert answer(result.ask, "folder").ask.prompt == "Move the folder 'brave' and everything in it to the trash?"
+    assert (work / "brave").is_dir()
+    assert fake.uninstalled == []
+
+
+def test_delete_known_app_can_choose_app_when_file_name_collides(work, fake):
+    (work / "brave").write_text("keep")
+    choose_app = answer(run_line("delete brave").ask, "app")
+
+    assert choose_app.ask is not None
+    assert answer(choose_app.ask, "yes").ok
+    assert fake.uninstalled == [("brave", "brave", "brave.exe")]
+    assert (work / "brave").read_text() == "keep"
+
+
+def test_uninstall_needs_explicit_confirmation(fake):
+    ask = run_line("uninstall brave")
+
+    assert ask.ask is not None
+    assert fake.uninstalled == []
+    answer(ask.ask, "no")
+    assert fake.uninstalled == []
+
+
+def test_uninstall_runs_only_after_yes(fake):
+    ask = run_line("uninstall brave")
+
+    result = answer(ask.ask, "yes")
+
+    assert result.ok
+    assert fake.uninstalled == [("brave", "brave", "brave.exe")]
+
+
+def test_uninstall_rejects_websites_and_unknown_apps(fake):
+    assert "website" in run_line("uninstall youtube").message
+    assert not run_line("uninstall not-an-app").ok
 
 
 def test_yes_moves_it_to_the_trash(work, fake):
@@ -334,6 +412,8 @@ def test_help_topics():
     assert "go to downloads" in run_line("help cd").message
     assert "paste" in run_line("help cut").message
     assert "in brave" in run_line("help open").message
+    assert "numbered" in run_line("help search").message
+    assert "app config" in run_line("help app").message
 
 
 def test_help_guesses_misspelled_topics():

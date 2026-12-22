@@ -10,7 +10,10 @@ from ..core import appbook, paths
 from ..core.intent import Intent
 from ..core.registry import command
 from ..core.result import NO_WORDS, Ask, Choice, Result, clean_answer
-from ._common import not_found, quote_hint, reject_options, sources_of
+from ._common import (
+    not_found, quote_hint, reject_options, resolve_chain_or_fail, selection_or_fail,
+    sources_of,
+)
 from .trash import delete
 
 ADD_USAGE = (
@@ -42,9 +45,39 @@ def open_command(intent: Intent) -> Result:
     except appbook.AppConfigError as error:
         return Result.fail(str(error))
 
+    if len(intent.args) == 1:
+        selected = selection_or_fail(intent.args[0], intent.arg_is_quoted(0))
+        if isinstance(selected, Result):
+            return selected
+        if selected is not None:
+            try:
+                plat.current().open_path(selected.resolve())
+            except plat.PlatformError as error:
+                return Result.fail(str(error))
+            return Result.success(f"Opened {selected.resolve()}.")
+
     browser, chain, problem = _pick_browser(intent, book)
     if problem:
         return problem
+
+    targets = _multiple_open_targets(intent.args, book) if browser is None and not chain else None
+    if targets is not None:
+        lines, failed = [], False
+        for target in targets:
+            try:
+                message = _run(target, [], None)
+            except plat.PlatformError as error:
+                lines.append(str(error))
+                failed = True
+                continue
+            if isinstance(message, Result):
+                lines.append(message.message)
+                failed = failed or not message.ok
+                continue
+            if "volume" in intent.options:
+                message += f" (I noted volume {intent.options['volume']}, but volume control isn't built yet.)"
+            lines.append(message)
+        return Result(not failed, "\n".join(lines))
 
     app = book.find(intent.args[0])
     if app is None:
@@ -74,6 +107,22 @@ def open_command(intent: Intent) -> Result:
     if "volume" in intent.options:
         message += f" (I noted volume {intent.options['volume']}, but volume control isn't built yet.)"
     return Result.success(message)
+
+
+def _multiple_open_targets(args: list[str], book: appbook.AppBook) -> list[appbook.App] | None:
+    if len(args) < 3 or len(args) % 2 == 0:
+        return None
+    targets = []
+    for index, word in enumerate(args):
+        if index % 2:
+            if word.lower() != "and":
+                return None
+            continue
+        target = book.find(word)
+        if target is None:
+            return None
+        targets.append(target)
+    return targets
 
 
 def _pick_browser(intent: Intent, book: appbook.AppBook):
@@ -157,7 +206,15 @@ def _open_unknown(intent: Intent, book: appbook.AppBook, browser, chain: list[st
                     system.open_url_in(browser.launch_name(system.key), name)
                 return Result.success(f"Opened {name}.")
 
-            found = paths.locate(name, chain)
+            selected = selection_or_fail(name, intent.arg_is_quoted(0))
+            if isinstance(selected, Result):
+                return selected
+            resolved_chain = resolve_chain_or_fail(
+                chain, intent.quoted_containers.get("")
+            )
+            if isinstance(resolved_chain, Result):
+                return resolved_chain
+            found = selected if selected is not None else paths.locate(name, resolved_chain)
             if not isinstance(found, str):
                 system.open_path(found.resolve())
                 return Result.success(f"Opened {found.resolve()}.")
@@ -377,6 +434,116 @@ def _ask_search_engine(name: str, fields: dict[str, str], note: str) -> Result:
     hint = " / ".join(c.label for c in choices)
     return Result.asking(Ask(
         f"Which search should 'open {name} search ...' use?\n" + "\n".join(lines), choices, hint_text=hint
+    ))
+
+
+@command("uninstall")
+def uninstall(intent: Intent) -> Result:
+    """uninstall <app>"""
+    bad = reject_options(intent, set())
+    if bad:
+        return bad
+    if len(intent.args) != 1:
+        return Result.fail("Try: uninstall <app>")
+    try:
+        book = appbook.get_book()
+    except appbook.AppConfigError as error:
+        return Result.fail(str(error))
+    app = book.find(intent.args[0])
+    if app is None:
+        guess = book.suggest(intent.args[0])
+        hint = f" Did you mean '{guess}'?" if guess else ""
+        return Result.fail(f"I don't know an app called '{intent.args[0]}'.{hint}")
+    return _ask_uninstall(app)
+
+
+@command("app")
+def app_settings(intent: Intent) -> Result:
+    """app settings <name>   |   app config <name>"""
+    bad = reject_options(intent, set())
+    if bad:
+        return bad
+    if len(intent.args) != 2 or intent.args[0].lower() not in {"settings", "config"}:
+        return Result.fail("Try: app settings <name>")
+    try:
+        book = appbook.get_book()
+        user_book = appbook.AppBook.load([appbook.USER_FILE])
+    except appbook.AppConfigError as error:
+        return Result.fail(str(error))
+    app = book.find(intent.args[1])
+    if app is None:
+        guess = book.suggest(intent.args[1])
+        hint = f" Did you mean '{guess}'?" if guess else ""
+        return Result.fail(f"I don't know an app called '{intent.args[1]}'.{hint}")
+    if app.kind != "app":
+        return Result.fail(f"{app.name} is a website, not an app.")
+    if user_book.find(app.name) is None:
+        return Result.fail(f"I can only change settings for apps you added yourself.")
+
+    current = "browser" if app.role == "browser" else "other app"
+    return Result.asking(Ask(
+        f"Please choose a type for {app.name} (currently {current}):\n"
+        "  1. browser\n  2. other app",
+        [
+            Choice("browser", frozenset({"1", "one", "browser"}),
+                   lambda: _ask_settings_search_engine(app)),
+            Choice("other app", frozenset({"2", "two", "other", "other app", "app"}),
+                   lambda: _save_app_settings(app.name, browser=False, search_url=None)),
+        ],
+        hint_text="browser / other app",
+    ))
+
+
+def _ask_settings_search_engine(app: appbook.App) -> Result:
+    lines = [f"  {i}. {label}" for i, (label, _) in enumerate(SEARCH_ENGINES, start=1)]
+    lines.append(f"  {len(SEARCH_ENGINES) + 1}. none")
+    choices = []
+    for number, (label, url) in enumerate(SEARCH_ENGINES, start=1):
+        words = frozenset({str(number), label, label.split()[0]})
+        choices.append(Choice(
+            label,
+            words,
+            lambda url=url: _save_app_settings(app.name, browser=True, search_url=url),
+        ))
+    none = frozenset({str(len(SEARCH_ENGINES) + 1), "none", "no", "skip", "nope"})
+    choices.append(Choice(
+        "none", none,
+        lambda: _save_app_settings(app.name, browser=True, search_url=None),
+    ))
+    return Result.asking(Ask(
+        f"Which search should 'open {app.name} search ...' use?\n" + "\n".join(lines),
+        choices,
+    ))
+
+
+def _save_app_settings(name: str, *, browser: bool, search_url: str | None) -> Result:
+    try:
+        saved = appbook.update_user_app_settings(
+            name, browser=browser, search_url=search_url
+        )
+    except OSError as error:
+        return Result.fail(f"I couldn't save those settings: {error}")
+    if not saved:
+        return Result.fail(f"I couldn't find an app you added called '{name}'.")
+    return Result.success(f"Updated settings for {name}.")
+
+
+def _ask_uninstall(app: appbook.App) -> Result:
+    if app.kind != "app":
+        return Result.fail(f"{app.name} is a website, not an installed app.")
+
+    def run() -> Result:
+        system = plat.current()
+        try:
+            system.uninstall_app(
+                app.name, app.launch_name(system.key), app.process or None
+            )
+        except plat.PlatformError as error:
+            return Result.fail(str(error))
+        return Result.success(f"Started the system uninstaller for {app.name}.")
+
+    return Result.asking(Ask.yes_no(
+        f"Uninstall {app.name} using the system uninstaller?", run
     ))
 
 

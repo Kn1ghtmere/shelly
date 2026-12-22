@@ -17,6 +17,7 @@ class FakePlatform(plat.Platform):
         self.urls, self.apps, self.paths = [], [], []
         self.urls_in, self.revealed = [], []
         self.closed, self.media_actions, self.volumes = [], [], []
+        self.uninstalled = []
         self.trashed = []
         self.detected_apps = []
         self.error = None
@@ -44,6 +45,10 @@ class FakePlatform(plat.Platform):
     def close_app(self, name, process=None):
         self._maybe_fail()
         self.closed.append((name, process))
+
+    def uninstall_app(self, name, launch=None, process=None):
+        self._maybe_fail()
+        self.uninstalled.append((name, launch, process))
 
     def open_path(self, path):
         self._maybe_fail()

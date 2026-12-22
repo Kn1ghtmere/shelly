@@ -119,3 +119,12 @@ def test_numbers_and_single_words_need_no_quotes():
     intent = parse_line("play rickroll volume 50")
     assert intent.args == ["rickroll"]
     assert intent.options == {"volume": "50"}
+
+
+def test_intent_remembers_whether_an_argument_was_quoted():
+    assert parse_line('open "3"').arg_is_quoted(0)
+    assert not parse_line("open 3").arg_is_quoted(0)
+    assert parse_line('delete "and"').items() == ["and"]
+    intent = parse_line('copy a.txt to "3" in "4"')
+    assert intent.option_is_quoted("to")
+    assert intent.quoted_containers == {"to": [True]}

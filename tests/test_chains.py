@@ -102,6 +102,13 @@ def test_and_runs_both(work, fake):
     assert fake.urls == ["https://www.youtube.com", "https://open.spotify.com"]
 
 
+def test_open_app_list_still_chains_with_and_then(work, fake):
+    results = run_chain("open brave and chrome and then open firefox", passthrough)
+
+    assert all(result.ok for result in results)
+    assert fake.apps == ["brave", "chrome", "firefox"]
+
+
 def test_and_then_runs_in_order(work):
     results = run_chain("make a folder called x and then go to x", passthrough)
     assert all(r.ok for r in results)

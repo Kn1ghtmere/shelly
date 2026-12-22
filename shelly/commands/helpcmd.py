@@ -13,9 +13,15 @@ TOPICS: dict[str, list[str]] = {
         "  where am i             (shows the folder you're in)",
     ],
     "list": [
-        "See what's in a folder (folders first, 50 at a time).",
+        "See what's in a folder. Items are numbered; numbers work until the next list or find.",
         "  list        list downloads        list in downloads        list tools in D:",
         "  more        (the next 50)          list all     (everything)",
+        "  find report        find report in documents",
+    ],
+    "find": [
+        "Search below this folder, or below the folder after 'in'. Results are numbered.",
+        "  find report        find report in documents        search notes",
+        "  open 2             (open item 2 from the latest list or search)",
     ],
     "make": [
         "Make folders and files.",
@@ -34,8 +40,10 @@ TOPICS: dict[str, list[str]] = {
     ],
     "rename": ["Change a name (not the place).", "  rename notes.txt to ideas.txt"],
     "delete": [
-        "Delete things. They go to the trash, and I always ask first.",
-        "  delete old.txt        delete a.txt and b.txt        remove old.txt",
+        "Files and folders go to the trash after I ask. Known apps can be uninstalled after confirmation.",
+        "  delete old.txt        delete a.txt and b.txt        delete brave",
+        "  delete app brave     (remove it from Shelly's app list, not from your PC)",
+        "  uninstall brave      (use the system uninstaller)",
     ],
     "show": [
         "Open your file explorer.",
@@ -45,6 +53,7 @@ TOPICS: dict[str, list[str]] = {
         "Open apps, websites, files and folders.",
         "  open youtube        open youtube search \"ben 10\"        open youtube play rickroll",
         "  open chrome search \"ben 10\"        open firefox        open notes.txt",
+        "  open brave and chrome        (open both without repeating 'open')",
         "  open youtube in brave        open youtube in brave search songs",
         "  open rythm using chrome        (a browser of your choice)",
         "  apps                (lists everything I know)",
@@ -53,6 +62,17 @@ TOPICS: dict[str, list[str]] = {
         "Teach me your own apps and websites. I'll ask what kind it is and set up features like search.",
         "  add app \"C:\\Program Files\\Spotify\\spotify.exe\" as spotify",
         "  add website https://rythm.fm as rythm        remove app spotify",
+        "  app settings spotify        app config spotify",
+    ],
+    "app": [
+        "Change the browser and search choices for an app you added.",
+        "  app settings spotify        app config spotify",
+        "  Choose browser or other app, then choose a search engine or none.",
+    ],
+    "uninstall": [
+        "Ask the system uninstaller to remove a known app. I always ask first.",
+        "  uninstall brave        delete brave",
+        "On Windows I use the app's registered uninstaller. Other systems may not support this yet.",
     ],
     "detect": [
         "Find installed apps and save their names and executable paths.",
@@ -70,13 +90,15 @@ TOPICS: dict[str, list[str]] = {
     "and": [
         "Do several things in one line.",
         "  open youtube and open spotify          (both at once)",
+        "  open brave and chrome                  (known apps can share one 'open')",
         "  make a folder called x and then go to x    (one after the other; stops if one fails)",
         "'and' only splits when a command word follows it, so 'copy a and b' is one command.",
     ],
     "quotes": [
         "One word is one thing. Anything longer goes in quotes.",
         "  play rickroll        play \"outdoor boys\"        make a folder called \"my stuff\"",
-        "Numbers (volume 50) and single words never need quotes.",
+        "Numbers select from the last list or search. Quote a number to use it as a name: open \"3\".",
+        "  volume 50 is still a volume setting, not a list selection.",
     ],
     "in": [
         "'in' says where something is, and you can chain it from the inside out.",
@@ -89,6 +111,8 @@ TOPICS: dict[str, list[str]] = {
 ALIASES = {
     "cd": "go", "goto": "go", "back": "go", "where": "go", "up": "go",
     "ls": "list", "more": "list", "all": "list",
+    "search": "find",
+    "settings": "app", "config": "app",
     "mkdir": "make", "folder": "make", "file": "make", "mkfile": "make", "touch": "make",
     "cut": "copy", "paste": "copy", "move": "copy", "cp": "copy", "mv": "copy", "clipboard": "copy",
     "rm": "delete", "del": "delete", "trash": "delete", "remove": "delete",
@@ -101,11 +125,11 @@ ALIASES = {
 OVERVIEW = """Here's what I can do. Type  help <topic>  for examples.
 
   go        move around            list      see what's in a folder
-  make      folders and files      copy      copy, cut, paste, move
-  rename    change a name          delete    to the trash, after asking
-  show      open the file explorer open      apps, websites, files
-  add       teach me an app        detect    find installed apps
-  close     close a program
+  find      search files/folders   make      folders and files
+  copy      copy, cut, paste, move rename    change a name
+  delete    trash files / uninstall apps     open      apps, websites, files
+  add       teach me an app        app       change app settings
+  detect    find installed apps    close     close a program
   music     play, pause, volume    and       several commands in one line
   quotes    when to use "quotes"   in        'tools in assets in D:'
 

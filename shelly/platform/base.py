@@ -40,6 +40,11 @@ class Platform:
         """Politely ask a program to close (it may still ask about unsaved work)."""
         raise NotImplementedError
 
+    def uninstall_app(
+        self, name: str, launch: str | None = None, process: str | None = None
+    ) -> None:
+        raise PlatformError("App uninstall isn't supported on this platform yet.")
+
     def open_path(self, path: Path) -> None:
         raise NotImplementedError
 

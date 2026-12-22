@@ -48,6 +48,22 @@ def clipboard_done(item: Path) -> None:
 # --- long listings: 'more' shows the next page -----------------------------
 
 _pager: list[str] = []
+_selection: list[Path] = []
+
+
+def set_selection(items: list[Path]) -> None:
+    global _selection
+    _selection = list(items)
+
+
+def selection_item(number: int) -> Path | None:
+    if 1 <= number <= len(_selection):
+        return _selection[number - 1]
+    return None
+
+
+def selection_count() -> int:
+    return len(_selection)
 
 
 def set_pager(lines: list[str]) -> None:
@@ -67,3 +83,4 @@ def clear() -> None:
     _history.clear()
     _clipboard = None
     _pager.clear()
+    _selection.clear()

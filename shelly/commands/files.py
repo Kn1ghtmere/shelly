@@ -28,7 +28,10 @@ def go(intent: Intent) -> Result:
     name = intent.args[0] if intent.args else None
     if name is None and not chain:
         name = "home"
-    place = locate_or_fail(name, chain, folders_only=True)
+    place = locate_or_fail(
+        name, chain, folders_only=True, quoted=intent.arg_is_quoted(0),
+        chain_quoted=intent.quoted_containers.get(""),
+    )
     if isinstance(place, Result):
         return place
     if not place.is_dir():
@@ -72,7 +75,11 @@ def _list(intent: Intent, page_size: int) -> Result:
         return quote_hint(intent, intent.args)
 
     name = intent.args[0] if intent.args else None
-    place = locate_or_fail(name, intent.containers.get("", []), folders_only=True)
+    place = locate_or_fail(
+        name, intent.containers.get("", []), folders_only=True,
+        quoted=intent.arg_is_quoted(0),
+        chain_quoted=intent.quoted_containers.get(""),
+    )
     if isinstance(place, Result):
         return place
     if not place.is_dir():
@@ -84,11 +91,12 @@ def _list(intent: Intent, page_size: int) -> Result:
         return Result.fail(f"I couldn't look in there: {error}")
 
     lines = []
-    for entry in entries:
+    session.set_selection([entry.resolve() for entry in entries])
+    for number, entry in enumerate(entries, start=1):
         if entry.is_dir():
-            lines.append(f"  {entry.name}/")
+            lines.append(f"  {number}. {entry.name}/")
         else:
-            lines.append(f"  {entry.name}  ({_size(entry)})")
+            lines.append(f"  {number}. {entry.name}  ({_size(entry)})")
     if not entries:
         lines.append("  (empty)")
 
@@ -127,6 +135,54 @@ def more(intent: Intent) -> Result:
     return Result.success("\n".join(page))
 
 
+@command("find", "search")
+def find_items(intent: Intent) -> Result:
+    """find <name> [in <folder>]"""
+    bad = reject_options(intent, {"in"})
+    if bad:
+        return bad
+    if not intent.args:
+        return Result.fail('Find what? For example: find report   or: find report in documents')
+    if len(intent.args) > 1:
+        return quote_hint(intent, intent.args)
+    query = intent.args[0].casefold()
+    if not query:
+        return Result.fail("Tell me what name to find.")
+    root = locate_or_fail(
+        None, intent.containers.get("", []), folders_only=True,
+        chain_quoted=intent.quoted_containers.get(""),
+    )
+    if isinstance(root, Result):
+        return root
+
+    matches: list[Path] = []
+    errors: list[OSError] = []
+    try:
+        for current, folders, files in os.walk(root, onerror=errors.append):
+            directory = Path(current)
+            matches.extend(directory / name for name in folders + files if query in name.casefold())
+    except OSError as error:
+        return Result.fail(f"I couldn't search in {root}: {error}")
+    if errors:
+        return Result.fail(f"I couldn't search in {root}: {errors[0]}")
+
+    matches.sort(key=lambda path: (
+        not path.is_dir(), path.name.casefold(), str(path.relative_to(root)).casefold()
+    ))
+    session.set_selection([path.resolve() for path in matches])
+    lines = [
+        f"  {number}. {path.relative_to(root)}{'/' if path.is_dir() else ''}"
+        for number, path in enumerate(matches, start=1)
+    ]
+    if not lines:
+        lines.append(f"  No files or folders matched '{intent.args[0]}'.")
+    session.set_pager(lines)
+    return Result.success(
+        "\n".join([str(root.resolve()), *_next_page(PAGE)]),
+        data=[str(path.relative_to(root)) for path in matches],
+    )
+
+
 def _size(path: Path) -> str:
     try:
         return paths.human_size(path.stat().st_size)
@@ -139,7 +195,10 @@ def _size(path: Path) -> str:
 
 def _base_folder(intent: Intent) -> Path | Result:
     """Where to make things: the end of the 'in' chain, or the current folder."""
-    return locate_or_fail(None, intent.containers.get("", []), folders_only=True)
+    return locate_or_fail(
+        None, intent.containers.get("", []), folders_only=True,
+        chain_quoted=intent.quoted_containers.get(""),
+    )
 
 
 @command("mkdir")
@@ -204,7 +263,10 @@ def show(intent: Intent) -> Result:
         return quote_hint(intent, intent.args)
 
     name = intent.args[0] if intent.args else None
-    found = locate_or_fail(name, intent.containers.get("", []))
+    found = locate_or_fail(
+        name, intent.containers.get("", []), quoted=intent.arg_is_quoted(0),
+        chain_quoted=intent.quoted_containers.get(""),
+    )
     if isinstance(found, Result):
         return found
     target = found.resolve()
@@ -232,7 +294,10 @@ def rename(intent: Intent) -> Result:
     if intent.containers.get("to"):
         return Result.fail("rename only changes the name. To put it somewhere else, use: move")
 
-    source = locate_or_fail(intent.args[0], intent.containers.get("", []))
+    source = locate_or_fail(
+        intent.args[0], intent.containers.get("", []), quoted=intent.arg_is_quoted(0),
+        chain_quoted=intent.quoted_containers.get(""),
+    )
     if isinstance(source, Result):
         return source
     if paths.is_protected(source):

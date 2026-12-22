@@ -97,8 +97,8 @@ def test_list_puts_folders_first_and_marks_them(work):
     (work / "zeta").mkdir()
     (work / "alpha.txt").write_text("hello")
     lines = run_line("show files").message.splitlines()[1:]
-    assert lines[0].strip() == "zeta/"
-    assert lines[1].strip().startswith("alpha.txt")
+    assert lines[0].strip().endswith("zeta/")
+    assert lines[1].strip().split(". ", 1)[1].startswith("alpha.txt")
     assert "5 B" in lines[1]
 
 
@@ -129,6 +129,118 @@ def test_list_a_file_is_refused(work):
 def test_list_returns_names_as_data(work):
     (work / "a.txt").write_text("x")
     assert run_line("list").data == ["a.txt"]
+
+
+def test_list_numbers_items_and_open_uses_the_number(work, fake):
+    (work / "a.txt").write_text("a")
+    (work / "b.txt").write_text("b")
+
+    listing = run_line("list")
+    result = run_line("open 2")
+
+    assert "1. a.txt" in listing.message
+    assert result.ok
+    assert fake.paths == [(work / "b.txt").resolve()]
+
+
+def test_quoted_number_opens_a_file_named_with_that_number(work, fake):
+    numbered = work / "3"
+    numbered.write_text("literal")
+    run_line("list")
+
+    result = run_line('open "3"')
+
+    assert result.ok
+    assert fake.paths == [numbered.resolve()]
+
+
+def test_number_selects_item_from_the_latest_listing(work, fake):
+    (work / "first.txt").write_text("x")
+    folder = work / "other"
+    folder.mkdir()
+    (folder / "second.txt").write_text("x")
+    run_line("list")
+    run_line("list in other")
+
+    assert run_line("open 1").ok
+    assert fake.paths == [(folder / "second.txt").resolve()]
+
+
+def test_find_searches_recursively_and_numbers_results(work, fake):
+    folder = work / "docs"
+    folder.mkdir()
+    (folder / "report.txt").write_text("x")
+    (folder / "reports").mkdir()
+    (folder / "reports" / "old-report.txt").write_text("x")
+
+    result = run_line("find report.txt")
+    opened = run_line("open 2")
+
+    assert f"  1. {result.data[0]}" in result.message
+    assert f"  2. {result.data[1]}" in result.message
+    assert opened.ok
+    assert fake.paths == [(folder / "report.txt").resolve()]
+
+
+def test_search_alias_limits_results_to_a_folder(work, fake):
+    (work / "report.txt").write_text("x")
+    (work / "docs").mkdir()
+    (work / "docs" / "report-old.txt").write_text("x")
+
+    result = run_line("search report in docs")
+
+    assert "report-old.txt" in result.message
+    assert "report.txt" not in result.message
+
+
+def test_more_keeps_numbers_from_the_full_listing(work, fake):
+    for number in range(55):
+        (work / f"item-{number:02}.txt").write_text("x")
+
+    run_line("list")
+    next_page = run_line("more")
+    opened = run_line("open 51")
+
+    assert "  51. item-50.txt" in next_page.message
+    assert opened.ok
+    assert fake.paths == [(work / "item-50.txt").resolve()]
+
+
+def test_copy_can_use_a_number_from_the_last_listing(work):
+    (work / "a.txt").write_text("selected")
+    (work / "backup").mkdir()
+
+    run_line("list")
+    copied = run_line("copy 2")
+    pasted = run_line("paste to backup")
+
+    assert copied.ok and pasted.ok
+    assert (work / "backup" / "a.txt").read_text() == "selected"
+
+
+def test_copy_can_use_a_number_as_the_destination(work):
+    (work / "a.txt").write_text("selected")
+    backup = work / "backup"
+    backup.mkdir()
+    run_line("list")
+
+    result = run_line("copy a.txt to 1")
+
+    assert result.ok
+    assert (backup / "a.txt").read_text() == "selected"
+
+
+def test_quoted_numeric_name_works_in_a_multi_source_copy(work):
+    (work / "a.txt").write_text("a")
+    (work / "3").write_text("three")
+    (work / "backup").mkdir()
+    run_line("list")
+
+    result = run_line('copy a.txt and "3" to backup')
+
+    assert result.ok
+    assert (work / "backup" / "a.txt").read_text() == "a"
+    assert (work / "backup" / "3").read_text() == "three"
 
 
 # --- mkdir --------------------------------------------------------------

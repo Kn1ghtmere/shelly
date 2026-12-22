@@ -1,5 +1,6 @@
 import pytest
 
+from shelly.core import appbook
 from shelly.core.appbook import DEFAULT_FILE, Action, AppBook, AppConfigError
 
 
@@ -70,3 +71,42 @@ def test_action_needs_a_url(tmp_path):
     bad.write_text('[thing]\ntype = "web"\nhome = "https://x.test"\n[thing.actions.go]\nnote = "hi"\n')
     with pytest.raises(AppConfigError, match="needs a url"):
         AppBook.load([bad])
+
+
+def test_update_user_app_settings_preserves_other_app_fields(tmp_path):
+    file = tmp_path / "apps.toml"
+    file.write_text(
+        "[custom]\n"
+        "type = 'app'\n"
+        "windows = 'custom.exe'\n"
+        "aliases = ['mine']\n"
+        "process = 'custom.exe'\n\n"
+        "[other]\n"
+        "type = 'app'\n"
+        "windows = 'other.exe'\n"
+    )
+
+    assert appbook.update_user_app_settings(
+        "custom", browser=True, search_url="https://example.test/?q={query}", file=file
+    )
+    updated = AppBook.load([file]).find("mine")
+    assert updated.role == "browser"
+    assert updated.launch_name("windows") == "custom.exe"
+    assert updated.process == "custom.exe"
+    assert updated.actions["search"].url == "https://example.test/?q={query}"
+
+    assert appbook.update_user_app_settings(
+        "custom", browser=False, search_url=None, file=file
+    )
+    updated = AppBook.load([file]).find("custom")
+    assert updated.role == ""
+    assert updated.actions == {}
+    assert AppBook.load([file]).find("other").launch_name("windows") == "other.exe"
+
+
+def test_update_user_app_settings_missing_entry(tmp_path):
+    file = tmp_path / "apps.toml"
+    file.write_text("[other]\ntype = 'app'\n")
+    assert not appbook.update_user_app_settings(
+        "missing", browser=True, search_url=None, file=file
+    )

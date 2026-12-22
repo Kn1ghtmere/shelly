@@ -2,6 +2,7 @@ import json
 import ntpath
 import os
 import re
+import shlex
 import shutil
 import subprocess
 import time
@@ -147,6 +148,21 @@ ConvertTo-Json -InputObject @($apps) -Compress
         if done.returncode != 0:
             raise PlatformError(f"I don't see {image} running.")
 
+    def uninstall_app(
+        self, name: str, launch: str | None = None, process: str | None = None
+    ) -> None:
+        command = _uninstall_command(name, launch, process)
+        try:
+            subprocess.Popen(
+                command,
+                stdin=subprocess.DEVNULL,
+                stdout=subprocess.DEVNULL,
+                stderr=subprocess.DEVNULL,
+                creationflags=_DETACHED_PROCESS,
+            )
+        except OSError as error:
+            raise PlatformError(f"I couldn't start the uninstaller for '{name}': {error}") from error
+
     def open_path(self, path: Path) -> None:
         try:
             os.startfile(str(path))  # type: ignore[attr-defined]
@@ -241,3 +257,79 @@ def _find_exe(name: str) -> str | None:
         if os.path.isfile(value):
             return value
     return None
+
+
+def _uninstall_command(name: str, launch: str | None, process: str | None) -> list[str]:
+    try:
+        import winreg
+    except ImportError as error:
+        raise PlatformError("I couldn't read the Windows installed-app registry.") from error
+
+    identifiers = {name.casefold()}
+    for value in (launch, process):
+        if value:
+            identifiers.add(ntpath.splitext(ntpath.basename(value))[0].casefold())
+
+    uninstall_key = r"SOFTWARE\Microsoft\Windows\CurrentVersion\Uninstall"
+    roots = (
+        (winreg.HKEY_CURRENT_USER, uninstall_key),
+        (winreg.HKEY_CURRENT_USER, r"SOFTWARE\WOW6432Node\Microsoft\Windows\CurrentVersion\Uninstall"),
+        (winreg.HKEY_LOCAL_MACHINE, uninstall_key),
+        (winreg.HKEY_LOCAL_MACHINE, r"SOFTWARE\WOW6432Node\Microsoft\Windows\CurrentVersion\Uninstall"),
+    )
+    matches: set[str] = set()
+    for hive, key_path in roots:
+        try:
+            root = winreg.OpenKey(hive, key_path)
+        except OSError:
+            continue
+        with root:
+            index = 0
+            while True:
+                try:
+                    subkey_name = winreg.EnumKey(root, index)
+                except OSError:
+                    break
+                index += 1
+                try:
+                    with winreg.OpenKey(root, subkey_name) as subkey:
+                        display_name, _ = winreg.QueryValueEx(subkey, "DisplayName")
+                        uninstall, _ = winreg.QueryValueEx(subkey, "UninstallString")
+                        try:
+                            icon, _ = winreg.QueryValueEx(subkey, "DisplayIcon")
+                        except OSError:
+                            icon = ""
+                except OSError:
+                    continue
+                identifiers_in_entry = {str(display_name).casefold()}
+                icon_path = _display_icon_path(str(icon))
+                if icon_path is not None:
+                    identifiers_in_entry.add(icon_path.stem.casefold())
+                if identifiers.intersection(identifiers_in_entry):
+                    matches.add(str(uninstall))
+
+    if len(matches) != 1:
+        if not matches:
+            raise PlatformError(f"I couldn't find a Windows uninstaller for '{name}'.")
+        raise PlatformError(f"I found more than one Windows uninstaller for '{name}', so I didn't choose one.")
+
+    command = next(iter(matches))
+    try:
+        args = [
+            part[1:-1] if part.startswith('"') and part.endswith('"') else part
+            for part in shlex.split(command, posix=False)
+        ]
+    except ValueError as error:
+        raise PlatformError(f"The Windows uninstaller command for '{name}' is unreadable.") from error
+    if not args:
+        raise PlatformError(f"The Windows uninstaller command for '{name}' is empty.")
+
+    if ntpath.basename(args[0]).casefold() in {"msiexec", "msiexec.exe"}:
+        for index, arg in enumerate(args[1:], start=1):
+            if arg.casefold() == "/i":
+                args[index] = "/x"
+                break
+            if arg.casefold().startswith("/i{"):
+                args[index] = "/x" + arg[2:]
+                break
+    return args

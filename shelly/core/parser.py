@@ -52,7 +52,9 @@ def parse_tokens(
         raise ParseError("Tell me what to do, for example: open firefox")
     tokens = _apply_aliases(tokens, aliases)
     tokens = _normalize_open_browser_order(tokens)
-    args, options, containers = _split_options(tokens[1:], option_keywords)
+    args, options, containers, quoted_args, quoted_options, quoted_containers = _split_options(
+        tokens[1:], option_keywords
+    )
     return Intent(
         verb=tokens[0].text.lower(),
         args=args,
@@ -60,6 +62,9 @@ def parse_tokens(
         raw=raw,
         line_number=line_number,
         containers=containers,
+        quoted_args=quoted_args,
+        quoted_options=quoted_options,
+        quoted_containers=quoted_containers,
     )
 
 
@@ -214,12 +219,19 @@ def _split_segments(tokens: list[Token], is_command) -> list[tuple[str, list[Tok
 
 def _split_options(
     tokens: list[Token], keywords: set[str]
-) -> tuple[list[str], dict[str, str], dict[str, list[str]]]:
+) -> tuple[
+    list[str], dict[str, str], dict[str, list[str]], list[bool],
+    dict[str, bool], dict[str, list[bool]],
+]:
     args: list[str] = []
+    quoted_args: list[bool] = []
     options: dict[str, str] = {}
+    quoted_options: dict[str, bool] = {}
     containers: dict[str, list[str]] = {}
+    quoted_containers: dict[str, list[bool]] = {}
     current: str | None = None
     values: list[str] = []
+    value_quotes: list[bool] = []
     owner = ""  # what an 'in' belongs to: the args, or the last option before it
 
     def flush() -> None:
@@ -237,19 +249,24 @@ def _split_options(
                 f'If it\'s one thing, put it in quotes: {current} "{joined}"'
             )
         options[current] = values[0]
+        quoted_options[current] = value_quotes[0]
         if current == "in":
             containers.setdefault(owner, []).append(values[0])
+            quoted_containers.setdefault(owner, []).append(value_quotes[0])
 
     for token in tokens:
         if _is_word(token, keywords):
             flush()
             current = token.text.lower()
             values = []
+            value_quotes = []
             if current != "in":
                 owner = current
         elif current is None:
             args.append(token.text)
+            quoted_args.append(token.quoted)
         else:
             values.append(token.text)
+            value_quotes.append(token.quoted)
     flush()
-    return args, options, containers
+    return args, options, containers, quoted_args, quoted_options, quoted_containers

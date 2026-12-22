@@ -113,6 +113,35 @@ def test_add_browser_with_no_search(fake, exe):
     assert appbook.get_book().find("brave").actions == {}
 
 
+def test_app_settings_can_turn_an_app_into_a_browser(fake, exe):
+    add(f'add app "{exe}" as cool', "2")
+
+    choose_type = run_line("app settings cool")
+    choose_search = answer(choose_type.ask, "browser")
+    result = answer(choose_search.ask, "duckduckgo")
+
+    assert result.ok
+    cool = appbook.get_book().find("cool")
+    assert cool.role == "browser"
+    assert "duckduckgo" in cool.actions["search"].url
+
+
+def test_app_config_can_turn_browser_back_into_other_app(fake, exe):
+    add(f'add app "{exe}" as cool', "1", "1")
+
+    result = answer(run_line("app config cool").ask, "other")
+
+    assert result.ok
+    cool = appbook.get_book().find("cool")
+    assert cool.role == ""
+    assert cool.actions == {}
+
+
+def test_app_settings_only_changes_user_apps(fake):
+    assert not run_line("app settings brave").ok
+    assert not run_line("app settings youtube").ok
+
+
 def test_search_engine_can_be_named(fake, exe):
     add(f'add app "{exe}" as brave', "browser", "duckduckgo")
     assert "duckduckgo" in appbook.get_book().find("brave").actions["search"].url
@@ -208,6 +237,15 @@ def test_remove_app(fake, exe):
     add(f'add app "{exe}" as cool', "2")
     assert run_line("remove app cool").ok
     assert not run_line("open cool").ok
+
+
+def test_delete_app_is_the_same_as_remove_app(fake, exe):
+    add(f'add app "{exe}" as cool', "2")
+
+    result = run_line("delete app cool")
+
+    assert result.ok
+    assert appbook.get_book().find("cool") is None
 
 
 def test_remove_keeps_other_apps(fake, exe, tmp_path):

@@ -1,28 +1,68 @@
 from pathlib import Path
 
 from .. import platform as plat
-from ..core import paths, transfer
+from ..core import appbook, paths, transfer
 from ..core.intent import Intent
 from ..core.registry import command
-from ..core.result import Ask, Result
-from ._common import locate_or_fail, reject_options, sources_of
+from ..core.result import Ask, Choice, Result
+from ._common import locate_or_fail, reject_options, source_items_of
 
 
 @command("delete")
 def delete(intent: Intent) -> Result:
     """delete <thing> [and <thing>]   -- moves it to the trash, after asking"""
+    if intent.args and intent.args[0].lower() in ("app", "website", "link"):
+        from .apps import remove
+
+        return remove(intent)
+
     bad = reject_options(intent, {"in"})
     if bad:
         return bad
-    names = sources_of(intent)
+    if (
+        len(intent.args) == 1
+        and not intent.containers.get("")
+        and not intent.arg_is_quoted(0)
+        and not (intent.args[0].isascii() and intent.args[0].isdigit())
+    ):
+        try:
+            app = appbook.get_book().find(intent.args[0])
+        except appbook.AppConfigError as error:
+            return Result.fail(str(error))
+        if app is not None and app.kind == "app":
+            from .apps import _ask_uninstall
+
+            found = paths.locate(intent.args[0])
+            if isinstance(found, Path):
+                return Result.asking(Ask(
+                    f"I found both the app '{app.name}' and a file or folder named "
+                    f"'{found.name}'. Which one do you mean?",
+                    [
+                        Choice("app", frozenset({"app", "program", "uninstall"}),
+                               lambda: _ask_uninstall(app)),
+                        Choice("file or folder", frozenset({"file", "folder", "file or folder"}),
+                               lambda: _delete_items(intent)),
+                    ],
+                    hint_text="app / file or folder",
+                ))
+            return _ask_uninstall(app)
+    return _delete_items(intent)
+
+
+def _delete_items(intent: Intent) -> Result:
+    names = source_items_of(intent)
     if isinstance(names, Result):
         return names
     if not names:
         return Result.fail("Delete what? For example: delete old.txt")
 
     items: list[Path] = []
-    for name in names:
-        found = locate_or_fail(name, intent.containers.get("", []))
+    for name, quoted in names:
+        found = locate_or_fail(
+            name, intent.containers.get("", []),
+            quoted=quoted,
+            chain_quoted=intent.quoted_containers.get(""),
+        )
         if isinstance(found, Result):
             return found
         item = transfer.absolute(found)
