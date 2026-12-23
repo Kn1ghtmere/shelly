@@ -70,6 +70,7 @@ const existingPythonPath = process.env.PYTHONPATH;
 const env = {
   ...process.env,
   SHELLY_INSTALL_SOURCE: "npm",
+  SHELLY_NPM_LAUNCHER_PID: String(process.pid),
   PYTHONPATH: existingPythonPath
     ? `${packageRoot}${path.delimiter}${existingPythonPath}`
     : packageRoot,

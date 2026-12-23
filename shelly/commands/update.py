@@ -4,8 +4,10 @@ import http.client
 import json
 import os
 import re
+import shutil
 import subprocess
 import sys
+import tempfile
 import urllib.request
 from pathlib import Path
 
@@ -13,11 +15,11 @@ from .._version import __version__
 from ..core.intent import Intent
 from ..core.registry import command
 from ..core.result import Ask, Result, clean_answer
+from ._update_helper import build_install_command
 
 _TIMEOUT_SECONDS = 4
 _NPM_URL = "https://registry.npmjs.org/%40kn1ghtmere%2fshelly"
 _GITHUB_TAGS_URL = "https://api.github.com/repos/Kn1ghtmere/shelly/tags"
-_GIT_URL = "https://github.com/Kn1ghtmere/shelly.git"
 _VERSION_PATTERN = re.compile(
     r"^v?(0|[1-9]\d*)\.(0|[1-9]\d*)\.(0|[1-9]\d*)(?:-([0-9A-Za-z.-]+))?(?:\+[0-9A-Za-z.-]+)?$"
 )
@@ -90,12 +92,9 @@ def _is_git_checkout() -> bool:
 
 
 def _install_command(source: str, version: str) -> list[str]:
-    if source == "npm":
-        return ["npm", "install", "--global", f"@kn1ghtmere/shelly@{version}"]
-    spec = f"git+{_GIT_URL}@{version}"
-    if source == "pipx":
-        return ["pipx", "install", "--force", spec]
-    return [sys.executable, "-m", "pip", "install", "--upgrade", spec]
+    return build_install_command(
+        source, version, sys.executable, windows=sys.platform == "win32"
+    )
 
 
 def _display_command(command_line: list[str]) -> str:
@@ -108,10 +107,7 @@ def _do_install(source: str, version: str) -> Result:
     command_line = _install_command(source, version)
     rendered = _display_command(command_line)
     if sys.platform == "win32":
-        return Result.success(
-            f"Close Shelly, then run this command to install {version} safely:\n{rendered}\n"
-            "Restart Shelly after it finishes."
-        )
+        return _start_windows_helper(source, version, command_line, rendered)
     try:
         completed = subprocess.run(
             command_line,
@@ -129,6 +125,61 @@ def _do_install(source: str, version: str) -> Result:
             message += f"\n{detail}"
         return Result.fail(f"{message}\nRun: {rendered}")
     return Result.success(f"Installed Shelly {version}. Restart Shelly to use it.")
+
+
+def _start_windows_helper(
+    source: str, version: str, command_line: list[str], rendered: str
+) -> Result:
+    if source in {"npm", "pipx"} and shutil.which(command_line[0]) is None:
+        return Result.fail(
+            f"I couldn't find {command_line[0]} on PATH, so I didn't start the update.\n"
+            f"Run this after closing Shelly:\n{rendered}"
+        )
+
+    helper_dir: str | None = None
+    try:
+        wait_pids = [os.getpid()]
+        launcher_pid = os.environ.get("SHELLY_NPM_LAUNCHER_PID")
+        if source == "npm" and launcher_pid and launcher_pid.isdecimal():
+            launcher_pid_number = int(launcher_pid)
+            if launcher_pid_number > 0 and launcher_pid_number == os.getppid():
+                wait_pids.append(launcher_pid_number)
+        helper_dir = tempfile.mkdtemp(prefix="shelly-update-")
+        helper_script = Path(helper_dir) / "_update_helper.py"
+        config_path = Path(helper_dir) / "update.json"
+        shutil.copyfile(Path(__file__).with_name("_update_helper.py"), helper_script)
+        config_path.write_text(
+            json.dumps(
+                {
+                    "source": source,
+                    "version": version,
+                    "python_executable": sys.executable,
+                    "wait_pids": list(dict.fromkeys(wait_pids)),
+                }
+            ),
+            encoding="utf-8",
+        )
+        helper_process = subprocess.Popen(
+            [sys.executable, "-I", str(helper_script), str(config_path)],
+            cwd=helper_dir,
+            creationflags=getattr(subprocess, "CREATE_NEW_CONSOLE", 0x10),
+            close_fds=True,
+        )
+        if helper_process.poll() is not None:
+            raise OSError("the update helper exited before it could start")
+    except (OSError, subprocess.SubprocessError, ValueError) as error:
+        if helper_dir is not None:
+            shutil.rmtree(helper_dir, ignore_errors=True)
+        return Result.fail(
+            f"I couldn't start the Shelly update helper: {error}\n"
+            f"Run this after closing Shelly:\n{rendered}"
+        )
+    return Result(
+        True,
+        f"Starting the update to {version} in a new window. Shelly will close; "
+        "open it again when the update finishes.",
+        should_exit=True,
+    )
 
 
 def _confirm(source: str, version: str) -> Result:

@@ -102,9 +102,13 @@ chooses the newest available version but still asks me to confirm.
 
 The update source depends on how Shelly was installed: npm installs use npm
 releases, while pip and pipx installs use GitHub tags. If I'm running from a
-git checkout, I use `git pull`. On Windows, Shelly prints the install command
-so I can close Shelly before running it, then restart Shelly afterward.
-An update in a script also waits for my confirmation.
+git checkout, I use `git pull`. On Windows, after I confirm, Shelly opens a
+helper window, closes itself, and installs the chosen version after its other
+processes have closed. The helper shows progress and stays open until I press a
+key. If it can't start or install the update, it prints the command I can run
+myself. I reopen Shelly when the helper says the update is done.
+
+An update in a script still waits for my confirmation.
 
 ## Variables
 

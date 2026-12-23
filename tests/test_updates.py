@@ -1,11 +1,15 @@
 import json
+import os
 import subprocess
+import sys
+from types import SimpleNamespace
 from pathlib import Path
 
 import pytest
 
 from shelly import commands  # noqa: F401
 from shelly._version import __version__
+from shelly.commands import _update_helper
 from shelly.commands import update as update_module
 from shelly.commands.scripts import run_script_file
 from shelly.core.engine import answer, run_line
@@ -292,20 +296,208 @@ def test_no_does_not_install(work, monkeypatch):
     assert calls == []
 
 
-def test_windows_prints_safe_command_without_running_installer(work, monkeypatch):
+def test_windows_starts_helper_in_new_console_and_exits_after_confirmation(
+    work, tmp_path, monkeypatch
+):
     fake_releases(monkeypatch, npm_versions=["0.4.0"], github_tags=[])
     monkeypatch.setenv("SHELLY_INSTALL_SOURCE", "npm")
+    monkeypatch.setenv("SHELLY_NPM_LAUNCHER_PID", str(os.getppid()))
     monkeypatch.setattr(update_module.sys, "platform", "win32")
+    monkeypatch.setattr(update_module.shutil, "which", lambda command: command)
+    helper_dir = tmp_path / "helper"
+    monkeypatch.setattr(
+        update_module.tempfile,
+        "mkdtemp",
+        lambda **_kwargs: (helper_dir.mkdir(), str(helper_dir))[1],
+    )
     calls = []
-    monkeypatch.setattr(update_module.subprocess, "run", lambda *a, **k: calls.append(a))
+
+    class FakeHelperProcess:
+        def poll(self):
+            return None
+
+    def fake_popen(command, **kwargs):
+        calls.append((command, kwargs))
+        return FakeHelperProcess()
+
+    monkeypatch.setattr(update_module.subprocess, "Popen", fake_popen)
 
     result = run_line("update")
-    deferred = answer(result.ask, "yes")
+    started = answer(result.ask, "yes")
 
-    assert deferred.ok
-    assert "Close Shelly" in deferred.message
-    assert "npm install --global @kn1ghtmere/shelly@0.4.0" in deferred.message
-    assert calls == []
+    assert started.ok and started.should_exit
+    assert "new window" in started.message
+    command, kwargs = calls[0]
+    assert command[:2] == [update_module.sys.executable, "-I"]
+    assert kwargs["cwd"] == str(helper_dir)
+    assert kwargs["creationflags"] == getattr(
+        update_module.subprocess, "CREATE_NEW_CONSOLE", 0x10
+    )
+    assert Path(command[2]).read_text(encoding="utf-8")
+    config = json.loads(Path(command[3]).read_text(encoding="utf-8"))
+    assert config["source"] == "npm"
+    assert config["version"] == "0.4.0"
+    assert os.getppid() in config["wait_pids"]
+
+
+@pytest.mark.parametrize("source,command", [("npm", "npm.cmd"), ("pipx", "pipx")])
+def test_windows_checks_package_manager_before_starting_helper(
+    work, monkeypatch, source, command
+):
+    monkeypatch.setattr(update_module.sys, "platform", "win32")
+    monkeypatch.setattr(update_module.shutil, "which", lambda _command: None)
+    launches = []
+    monkeypatch.setattr(
+        update_module.subprocess, "Popen", lambda *args, **kwargs: launches.append(args)
+    )
+
+    result = update_module._do_install(source, "0.4.0")
+
+    assert not result.ok
+    assert not result.should_exit
+    assert f"couldn't find {command}" in result.message
+    assert "Run this after closing Shelly" in result.message
+    assert launches == []
+
+
+def test_windows_helper_start_failure_keeps_shelly_open_and_prints_command(
+    work, tmp_path, monkeypatch
+):
+    monkeypatch.setattr(update_module.sys, "platform", "win32")
+    monkeypatch.setattr(update_module.shutil, "which", lambda _command: "npm.cmd")
+    helper_dir = tmp_path / "helper"
+    monkeypatch.setattr(
+        update_module.tempfile,
+        "mkdtemp",
+        lambda **_kwargs: (helper_dir.mkdir(), str(helper_dir))[1],
+    )
+
+    def fail_to_start(*_args, **_kwargs):
+        raise OSError("start failed")
+
+    monkeypatch.setattr(update_module.subprocess, "Popen", fail_to_start)
+
+    result = update_module._do_install("npm", "0.4.0")
+
+    assert not result.ok
+    assert not result.should_exit
+    assert "couldn't start the shelly update helper" in result.message.lower()
+    assert "npm.cmd install --global @kn1ghtmere/shelly@0.4.0" in result.message
+    assert not helper_dir.exists()
+
+
+@pytest.mark.parametrize("source,command", [("npm", "npm.cmd"), ("pipx", "pipx")])
+def test_windows_helper_blocks_if_another_shelly_is_running(
+    work, source, command
+):
+    messages = []
+    installs = []
+    config = {
+        "source": source,
+        "version": "0.4.0",
+        "python_executable": "python.exe",
+        "wait_pids": [10],
+    }
+
+    result = _update_helper.run_update(
+        config,
+        process_exists=lambda _pid: False,
+        find_processes=lambda: [99],
+        run_command=lambda *args, **kwargs: installs.append(args),
+        write=messages.append,
+        sleep=lambda _seconds: None,
+    )
+
+    assert result == 1
+    assert installs == []
+    assert any("Another Shelly is still running" in message for message in messages)
+    assert any(command in message for message in messages)
+
+
+def test_windows_helper_waits_for_shelly_and_installs_exact_version():
+    messages = []
+    installs = []
+    running_checks = iter([True, True, False])
+    config = {
+        "source": "npm",
+        "version": "0.10.0",
+        "python_executable": "python.exe",
+        "wait_pids": [10],
+    }
+
+    result = _update_helper.run_update(
+        config,
+        process_exists=lambda _pid: next(running_checks),
+        find_processes=lambda: [],
+        run_command=lambda command, **kwargs: (
+            installs.append((command, kwargs))
+            or subprocess.CompletedProcess(command, 0)
+        ),
+        write=messages.append,
+        sleep=lambda _seconds: None,
+    )
+
+    assert result == 0
+    assert len(installs) == 1
+    assert installs[0][0][0:4] == ["cmd.exe", "/d", "/s", "/c"]
+    assert "npm.cmd install --global @kn1ghtmere/shelly@0.10.0" in installs[0][0][4]
+    assert any(message == "Updated to 0.10.0, open shelly again." for message in messages)
+
+
+def test_windows_helper_install_failure_prints_manual_command():
+    messages = []
+    config = {
+        "source": "pipx",
+        "version": "0.4.0",
+        "python_executable": "python.exe",
+        "wait_pids": [],
+    }
+
+    result = _update_helper.run_update(
+        config,
+        process_exists=lambda _pid: False,
+        find_processes=lambda: [],
+        run_command=lambda *_args, **_kwargs: subprocess.CompletedProcess([], 1),
+        write=messages.append,
+        sleep=lambda _seconds: None,
+    )
+
+    assert result == 1
+    assert any("Couldn't install Shelly 0.4.0" in message for message in messages)
+    assert any("pipx install --force" in message for message in messages)
+
+
+def test_windows_helper_detects_shelly_processes_with_fake_process_list():
+    rows = [
+        {"ProcessId": 11, "CommandLine": "python.exe -m shelly"},
+        {"ProcessId": 12, "CommandLine": r'"C:\Apps\Shelly\shelly.exe"'},
+        {"ProcessId": 13, "CommandLine": r'node "C:\Apps\shelly\bin\shelly.js"'},
+        {"ProcessId": 14, "CommandLine": "python.exe unrelated.py"},
+    ]
+
+    pids = _update_helper.find_shelly_process_ids(
+        lambda *_args, **_kwargs: subprocess.CompletedProcess(
+            [], 0, json.dumps(rows), ""
+        )
+    )
+
+    assert pids == [11, 12, 13]
+
+
+def test_windows_helper_waits_for_a_key_to_close(monkeypatch):
+    calls = []
+    monkeypatch.setitem(
+        sys.modules, "msvcrt", SimpleNamespace(getch=lambda: calls.append("key"))
+    )
+
+    _update_helper._wait_for_key()
+
+    assert calls == ["key"]
+
+
+def test_update_helper_rejects_unvalidated_versions():
+    with pytest.raises(ValueError, match="valid release number"):
+        _update_helper.build_install_command("pip", "0.4.0;whoami", "python.exe", windows=True)
 
 
 def test_update_latest_picks_newest_and_confirmation_happens_in_script(
