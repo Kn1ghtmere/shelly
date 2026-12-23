@@ -52,6 +52,10 @@ TOPICS: dict[str, list[str]] = {
     "open": [
         "Open apps, websites, files and folders.",
         "  open youtube        open youtube search \"ben 10\"        open youtube play rickroll",
+        "  open youtube play \"outdoor boys\" volume 50",
+        "Play opens the first regular video; volume changes system volume (0-100).",
+        "If system volume isn't supported, I still open the video and say so.",
+        "If YouTube's results can't be read, I open the search page and explain why.",
         "  open chrome search \"ben 10\"        open firefox        open notes.txt",
         "  open brave and chrome        (open both without repeating 'open')",
         "  open youtube in brave        open youtube in brave search songs",

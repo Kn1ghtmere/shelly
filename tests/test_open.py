@@ -17,11 +17,11 @@ def test_search_with_quoted_query(fake):
     assert fake.urls == ["https://www.youtube.com/results?search_query=ben+10"]
 
 
-def test_play_with_single_word_needs_no_quotes(fake):
+def test_play_with_single_word_needs_no_quotes(fake, youtube_search):
     result = run_line("open youtube play rickroll")
     assert result.ok
-    assert "rickroll" in fake.urls[0]
-    assert "Auto-playing" in result.message
+    assert fake.urls == ["https://www.youtube.com/watch?v=Abc_123-XYZ"]
+    assert "Outdoor Boys sample result" in result.message
 
 
 def test_search_without_query_explains(fake):

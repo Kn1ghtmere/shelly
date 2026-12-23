@@ -6,6 +6,7 @@ import shlex
 import shutil
 import subprocess
 import time
+import webbrowser
 from pathlib import Path
 
 from .base import InstalledApp, Platform, PlatformError
@@ -121,6 +122,7 @@ ConvertTo-Json -InputObject @($apps) -Compress
     def open_app(self, name: str) -> None:
         found = shutil.which(name)
         if found:
+            before = _safe_window_snapshot()
             subprocess.Popen(
                 [found],
                 stdin=subprocess.DEVNULL,
@@ -128,9 +130,17 @@ ConvertTo-Json -InputObject @($apps) -Compress
                 stderr=subprocess.DEVNULL,
                 creationflags=_DETACHED_PROCESS,
             )
+            _focus_opened(found, before)
             return
         try:
+            executable = _find_exe(name)
+        except Exception:
+            executable = None
+        before = _safe_window_snapshot() if executable else {}
+        try:
             os.startfile(name)  # type: ignore[attr-defined]
+            if executable:
+                _focus_opened(executable, before)
             return
         except OSError:
             raise PlatformError(f"I couldn't start '{name}'. Is it installed?")
@@ -139,7 +149,25 @@ ConvertTo-Json -InputObject @($apps) -Compress
         exe = _find_exe(app)
         if exe is None:
             raise PlatformError(f"I couldn't find '{app}'. Is it installed?")
+        before = _safe_window_snapshot()
         subprocess.Popen([exe, url])
+        _focus_opened(exe, before)
+
+    def open_url(self, url: str) -> None:
+        try:
+            controller = webbrowser.get()
+        except Exception:
+            controller = None
+        windows_default = getattr(webbrowser, "WindowsDefault", ())
+        executable = (
+            _default_url_executable()
+            if windows_default and isinstance(controller, windows_default)
+            else None
+        )
+        before = _safe_window_snapshot() if executable else {}
+        super().open_url(url)
+        if executable:
+            _focus_opened(executable, before)
 
     def close_app(self, name: str, process: str | None = None) -> None:
         image = process or _image_name(name)
@@ -257,6 +285,175 @@ def _find_exe(name: str) -> str | None:
         value = str(value).strip('"')
         if os.path.isfile(value):
             return value
+    return None
+
+
+_FOCUS_TIMEOUT = 0.75
+_FOCUS_POLL_INTERVAL = 0.05
+_SW_RESTORE = 9
+
+
+def _user32():
+    import ctypes
+
+    return ctypes.windll.user32
+
+
+def _window_processes() -> dict[int, int]:
+    import ctypes
+    from ctypes import wintypes
+
+    user32 = _user32()
+    callback_type = ctypes.WINFUNCTYPE(
+        wintypes.BOOL, wintypes.HWND, wintypes.LPARAM
+    )
+    windows: dict[int, int] = {}
+
+    user32.IsWindowVisible.argtypes = [wintypes.HWND]
+    user32.IsWindowVisible.restype = wintypes.BOOL
+    user32.GetWindow.argtypes = [wintypes.HWND, wintypes.UINT]
+    user32.GetWindow.restype = wintypes.HWND
+    user32.GetWindowThreadProcessId.argtypes = [
+        wintypes.HWND, ctypes.POINTER(wintypes.DWORD)
+    ]
+    user32.GetWindowThreadProcessId.restype = wintypes.DWORD
+    user32.EnumWindows.argtypes = [callback_type, wintypes.LPARAM]
+    user32.EnumWindows.restype = wintypes.BOOL
+
+    @callback_type
+    def collect(hwnd, _parameter):
+        if user32.IsWindowVisible(hwnd) and not user32.GetWindow(hwnd, 4):
+            process_id = wintypes.DWORD()
+            user32.GetWindowThreadProcessId(hwnd, ctypes.byref(process_id))
+            if process_id.value:
+                windows[int(hwnd)] = int(process_id.value)
+        return True
+
+    user32.EnumWindows(collect, 0)
+    return windows
+
+
+def _process_image_path(process_id: int) -> str | None:
+    import ctypes
+    from ctypes import wintypes
+
+    kernel32 = ctypes.windll.kernel32
+    kernel32.OpenProcess.argtypes = [
+        wintypes.DWORD, wintypes.BOOL, wintypes.DWORD
+    ]
+    kernel32.OpenProcess.restype = wintypes.HANDLE
+    kernel32.CloseHandle.argtypes = [wintypes.HANDLE]
+    kernel32.CloseHandle.restype = wintypes.BOOL
+    handle = kernel32.OpenProcess(0x1000, False, process_id)
+    if not handle:
+        return None
+    try:
+        buffer = ctypes.create_unicode_buffer(32768)
+        size = wintypes.DWORD(len(buffer))
+        kernel32.QueryFullProcessImageNameW.argtypes = [
+            wintypes.HANDLE, wintypes.DWORD, wintypes.LPWSTR,
+            ctypes.POINTER(wintypes.DWORD),
+        ]
+        kernel32.QueryFullProcessImageNameW.restype = wintypes.BOOL
+        if kernel32.QueryFullProcessImageNameW(
+            handle, 0, buffer, ctypes.byref(size)
+        ):
+            return buffer.value
+        return None
+    finally:
+        kernel32.CloseHandle(handle)
+
+
+def _safe_window_snapshot() -> dict[int, int]:
+    try:
+        return _window_processes()
+    except Exception:
+        return {}
+
+
+def _path_key(path: str) -> str:
+    return ntpath.normcase(ntpath.normpath(os.path.abspath(path)))
+
+
+def _focus_opened(executable: str, before: dict[int, int]) -> None:
+    """Focus a unique window for this executable; focusing never fails an open."""
+    try:
+        target = _path_key(executable)
+        image_paths = {
+            process_id: _process_image_path(process_id)
+            for process_id in set(before.values())
+        }
+        deadline = time.monotonic() + _FOCUS_TIMEOUT
+        while True:
+            current = _window_processes()
+            for process_id in set(current.values()).difference(image_paths):
+                image_paths[process_id] = _process_image_path(process_id)
+            matching = [
+                hwnd for hwnd, process_id in current.items()
+                if image_paths.get(process_id)
+                and _path_key(image_paths[process_id]) == target
+            ]
+            new_windows = [hwnd for hwnd in matching if hwnd not in before]
+            if len(new_windows) == 1:
+                _activate_window(new_windows[0])
+                return
+            if len(new_windows) > 1:
+                return
+            if time.monotonic() >= deadline:
+                old_windows = [hwnd for hwnd in matching if hwnd in before]
+                if len(old_windows) == 1 and len(matching) == 1:
+                    _activate_window(old_windows[0])
+                return
+            time.sleep(_FOCUS_POLL_INTERVAL)
+    except Exception:
+        return
+
+
+def _activate_window(hwnd: int) -> None:
+    import ctypes
+    from ctypes import wintypes
+
+    user32 = _user32()
+    user32.IsIconic.argtypes = [wintypes.HWND]
+    user32.IsIconic.restype = wintypes.BOOL
+    user32.ShowWindow.argtypes = [wintypes.HWND, ctypes.c_int]
+    user32.ShowWindow.restype = wintypes.BOOL
+    user32.SetForegroundWindow.argtypes = [wintypes.HWND]
+    user32.SetForegroundWindow.restype = wintypes.BOOL
+    if user32.IsIconic(hwnd):
+        user32.ShowWindow(hwnd, _SW_RESTORE)
+    user32.SetForegroundWindow(hwnd)
+
+
+def _default_url_executable() -> str | None:
+    try:
+        import winreg
+
+        for protocol in ("https", "http"):
+            try:
+                with winreg.OpenKey(
+                    winreg.HKEY_CURRENT_USER,
+                    rf"Software\Microsoft\Windows\Shell\Associations\UrlAssociations\{protocol}\UserChoice",
+                ) as choice:
+                    prog_id, _ = winreg.QueryValueEx(choice, "ProgId")
+                with winreg.OpenKey(
+                    winreg.HKEY_CLASSES_ROOT,
+                    rf"{prog_id}\shell\open\command",
+                ) as command_key:
+                    command, _ = winreg.QueryValueEx(command_key, "")
+            except OSError:
+                continue
+            quoted = re.search(r'"([^"]+\.exe)"', str(command), re.IGNORECASE)
+            unquoted = re.match(r"\s*(.+?\.exe)(?:\s|$)", str(command), re.IGNORECASE)
+            executable = quoted.group(1) if quoted else (
+                unquoted.group(1) if unquoted else None
+            )
+            if executable:
+                executable = os.path.expandvars(executable)
+                if os.path.isfile(executable):
+                    return executable
+    except Exception:
+        return None
     return None
 
 

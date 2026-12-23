@@ -1,9 +1,14 @@
+import html
+import http.client
+import json
 import ntpath
 import os
 import re
 import shutil
 from pathlib import Path
-from urllib.parse import urlparse
+from urllib.parse import quote_plus, urlparse
+from urllib.error import URLError
+from urllib.request import Request, urlopen
 
 from .. import platform as plat
 from ..core import appbook, paths
@@ -26,6 +31,10 @@ SEARCH_ENGINES = [
     ("bing", "https://www.bing.com/search?q={query}"),
     ("brave search", "https://search.brave.com/search?q={query}"),
 ]
+_YOUTUBE_TIMEOUT = 5
+_YOUTUBE_MAX_PAGE_BYTES = 4 * 1024 * 1024
+_VIDEO_ID = re.compile(r"^[A-Za-z0-9_-]{11}$")
+_INITIAL_DATA = re.compile(r"(?:var\s+)?ytInitialData\s*=\s*")
 
 
 # --- open ------------------------------------------------------------------
@@ -95,6 +104,22 @@ def open_command(intent: Intent) -> Result:
             f'open {intent.args[0]} {intent.args[1]} "{extra}"'
         )
 
+    if (
+        app.name == "youtube"
+        and len(intent.args) > 1
+        and intent.args[1].lower() == "play"
+        and "play" in app.actions
+    ):
+        volume = _youtube_play_volume(intent)
+        if isinstance(volume, Result):
+            return volume
+        return _play_youtube(
+            app,
+            intent.args[2] if len(intent.args) > 2 else None,
+            browser,
+            volume,
+        )
+
     try:
         message = _run(app, intent.args[1:], browser)
     except plat.PlatformError as error:
@@ -107,6 +132,189 @@ def open_command(intent: Intent) -> Result:
     if "volume" in intent.options:
         message += f" (I noted volume {intent.options['volume']}, but volume control isn't built yet.)"
     return Result.success(message)
+
+
+def _youtube_play_volume(intent: Intent) -> int | None | Result:
+    raw = intent.options.get("volume")
+    if raw is None:
+        return None
+    value = raw.strip()
+    if value.endswith("%"):
+        value = value[:-1]
+    if not value.isascii() or not value.isdigit() or not 0 <= int(value) <= 100:
+        return Result.fail("Volume is a number from 0 to 100. Try: open youtube play \"something\" volume 50")
+    return int(value)
+
+
+def _play_youtube(
+    app: appbook.App,
+    query: str | None,
+    browser: appbook.App | None,
+    volume: int | None,
+) -> Result:
+    if query is None:
+        return Result.fail('play needs something. Try: open youtube play "something"')
+
+    system = plat.current()
+    if browser is None:
+        opener = system.open_url
+    else:
+        browser_name = browser.launch_name(system.key)
+        opener = lambda url: system.open_url_in(browser_name, url)  # noqa: E731
+    search_url = app.actions["play"].build(query)
+
+    failure: str | None = None
+    try:
+        video_id, title = _youtube_top_video(query)
+        target_url = f"https://www.youtube.com/watch?v={video_id}"
+    except _YouTubeLookupError as error:
+        failure = str(error)
+        title = None
+        target_url = search_url
+
+    try:
+        opener(target_url)
+    except plat.PlatformError as error:
+        if failure is None:
+            failure = f"I couldn't open the video: {error}"
+            try:
+                opener(search_url)
+            except plat.PlatformError as fallback_error:
+                return Result.fail(
+                    f"{failure} I couldn't open the search results either: {fallback_error}"
+                )
+        else:
+            return Result.fail(
+                f"I couldn't find a video because {failure}. "
+                f"I couldn't open the search results either: {error}"
+            )
+
+    if failure is None:
+        message = f'Opened YouTube video "{title}".' if title else "Opened the top YouTube video."
+    else:
+        message = f"Couldn't find a video because {failure}, so I opened the search results."
+
+    if volume is not None:
+        try:
+            system.set_volume(volume, music_only=False)
+            message += f" Set system volume to {volume}."
+        except (plat.PlatformError, NotImplementedError, OSError) as error:
+            message += f" I couldn't change system volume: {error}"
+    return Result.success(message)
+
+
+class _YouTubeLookupError(Exception):
+    """A user-facing reason the YouTube search result could not be resolved."""
+
+
+def _youtube_top_video(query: str) -> tuple[str, str | None]:
+    url = f"https://www.youtube.com/results?search_query={quote_plus(query)}"
+    request = Request(url, headers={"User-Agent": "Shelly"})
+    try:
+        with urlopen(request, timeout=_YOUTUBE_TIMEOUT) as response:
+            page = response.read(_YOUTUBE_MAX_PAGE_BYTES + 1)
+    except (OSError, URLError, TimeoutError, http.client.HTTPException) as error:
+        raise _YouTubeLookupError(f"the search request failed ({error})") from error
+
+    if len(page) > _YOUTUBE_MAX_PAGE_BYTES:
+        raise _YouTubeLookupError("YouTube's search page was larger than the size limit")
+    try:
+        text = page.decode("utf-8")
+    except UnicodeDecodeError as error:
+        raise _YouTubeLookupError("YouTube returned unreadable search results") from error
+    lowered = text.casefold()
+    if "consent.youtube.com" in lowered or "before you continue to youtube" in lowered:
+        raise _YouTubeLookupError("YouTube returned a consent page")
+
+    try:
+        data = _initial_data(text)
+    except RecursionError as error:
+        raise _YouTubeLookupError("YouTube's search results were too deeply nested") from error
+    if data is None:
+        raise _YouTubeLookupError("YouTube's search results layout has changed")
+    try:
+        for renderer in _video_renderers(data):
+            if not _is_ad_video(renderer) and not _is_short_video(renderer):
+                video_id = renderer.get("videoId")
+                if isinstance(video_id, str) and _VIDEO_ID.fullmatch(video_id):
+                    return video_id, _video_title(renderer)
+    except RecursionError as error:
+        raise _YouTubeLookupError("YouTube's search results were too deeply nested") from error
+    raise _YouTubeLookupError("YouTube's results contained no regular video")
+
+
+def _initial_data(page: str) -> object | None:
+    decoder = json.JSONDecoder()
+    for match in _INITIAL_DATA.finditer(page):
+        try:
+            return decoder.raw_decode(page, match.end())[0]
+        except json.JSONDecodeError:
+            continue
+    return None
+
+
+def _video_renderers(node: object, blocked: bool = False):
+    if isinstance(node, dict):
+        for key, value in node.items():
+            kind = key.casefold()
+            excluded = blocked or any(
+                marker in kind
+                for marker in (
+                    "adslot", "infeedad", "promoted", "sponsored", "playlist",
+                    "channelrenderer", "radiorenderer", "reelitem", "shorts",
+                )
+            )
+            if key == "videoRenderer" and isinstance(value, dict):
+                if not excluded:
+                    yield value
+            else:
+                yield from _video_renderers(value, excluded)
+    elif isinstance(node, list):
+        for value in node:
+            yield from _video_renderers(value, blocked)
+
+
+def _badge_texts(node: object):
+    if isinstance(node, dict):
+        for key, value in node.items():
+            if key in {"label", "simpleText", "text", "style", "badgeStyle", "overlayStyle"}:
+                if isinstance(value, str):
+                    yield value.casefold()
+            yield from _badge_texts(value)
+    elif isinstance(node, list):
+        for value in node:
+            yield from _badge_texts(value)
+
+
+def _is_ad_video(renderer: dict) -> bool:
+    if renderer.get("isAd") or renderer.get("isPromoted"):
+        return True
+    texts = _badge_texts([renderer.get("badges", []), renderer.get("thumbnailOverlays", [])])
+    return any(text in {"ad", "sponsored", "promoted"} or text.startswith("ad ·") for text in texts)
+
+
+def _is_short_video(renderer: dict) -> bool:
+    texts = _badge_texts([renderer.get("badges", []), renderer.get("thumbnailOverlays", [])])
+    return any("short" in text or "reel" in text for text in texts)
+
+
+def _video_title(renderer: dict) -> str | None:
+    title = renderer.get("title")
+    if not isinstance(title, dict):
+        return None
+    text = title.get("simpleText")
+    if not isinstance(text, str):
+        runs = title.get("runs")
+        if isinstance(runs, list):
+            text = "".join(
+                run.get("text", "")
+                for run in runs
+                if isinstance(run, dict) and isinstance(run.get("text"), str)
+            )
+    if not isinstance(text, str):
+        return None
+    title_text = "".join(char for char in html.unescape(text) if char.isprintable()).strip()
+    return title_text or None
 
 
 def _multiple_open_targets(args: list[str], book: appbook.AppBook) -> list[appbook.App] | None:

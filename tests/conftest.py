@@ -1,4 +1,6 @@
 import shutil
+from pathlib import Path
+from types import SimpleNamespace
 
 import pytest
 
@@ -100,3 +102,43 @@ def work(tmp_path, monkeypatch, fake):
     session.clear()
     yield folder
     session.clear()
+
+
+@pytest.fixture
+def youtube_search(monkeypatch):
+    from shelly.commands import apps as app_commands
+
+    state = {
+        "page": (Path(__file__).parent / "fixtures" / "youtube_results.html").read_bytes(),
+        "error": None,
+    }
+    requests, read_sizes = [], []
+
+    class FakeResponse:
+        def __enter__(self):
+            return self
+
+        def __exit__(self, *_args):
+            return False
+
+        def read(self, size):
+            read_sizes.append(size)
+            return state["page"][:size]
+
+    def fake_urlopen(request, timeout):
+        requests.append((request.full_url, timeout))
+        if state["error"] is not None:
+            raise state["error"]
+        return FakeResponse()
+
+    def set_page(name):
+        state["page"] = (Path(__file__).parent / "fixtures" / name).read_bytes()
+        state["error"] = None
+
+    monkeypatch.setattr(app_commands, "urlopen", fake_urlopen)
+    return SimpleNamespace(
+        requests=requests,
+        read_sizes=read_sizes,
+        set_page=set_page,
+        set_error=lambda error: state.update(error=error),
+    )

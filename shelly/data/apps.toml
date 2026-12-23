@@ -20,7 +20,6 @@ search = "https://www.youtube.com/results?search_query={query}"
 
 [youtube.actions.play]
 url = "https://www.youtube.com/results?search_query={query}"
-note = "Opened the results. Auto-playing the first video comes in a later phase."
 
 [google]
 type = "web"

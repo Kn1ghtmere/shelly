@@ -1,10 +1,11 @@
 import json
 import subprocess
 import sys
+from types import SimpleNamespace
 from pathlib import Path, PurePosixPath
 import pytest
 
-from shelly.platform import linux, mac, windows
+from shelly.platform import base, linux, mac, windows
 from shelly.platform.base import PlatformError
 
 
@@ -28,6 +29,12 @@ def win(monkeypatch):
     system.pressed = []
     monkeypatch.setattr(system, "_press", lambda code, times=1: system.pressed.append((code, times)))
     return system
+
+
+@pytest.fixture
+def no_window_focus(monkeypatch):
+    monkeypatch.setattr(windows, "_safe_window_snapshot", lambda: {})
+    monkeypatch.setattr(windows, "_focus_opened", lambda *_args: None)
 
 
 def test_windows_media_keys(win):
@@ -63,7 +70,7 @@ def test_windows_close_when_not_running(monkeypatch):
         windows.WindowsPlatform().close_app("notepad")
 
 
-def test_windows_console_app_launch_is_detached(monkeypatch):
+def test_windows_console_app_launch_is_detached(monkeypatch, no_window_focus):
     calls = []
 
     def startfile(name):
@@ -84,14 +91,131 @@ def test_windows_console_app_launch_is_detached(monkeypatch):
     }
 
 
-def test_windows_app_uses_shell_when_not_on_path(monkeypatch):
+def test_windows_app_uses_shell_when_not_on_path(monkeypatch, no_window_focus):
     opened = []
     monkeypatch.setattr(windows.shutil, "which", lambda name: None)
+    monkeypatch.setattr(windows, "_find_exe", lambda name: None)
     monkeypatch.setattr(windows.os, "startfile", opened.append, raising=False)
 
     windows.WindowsPlatform().open_app("calculator")
 
     assert opened == ["calculator"]
+
+
+def test_windows_open_url_in_focuses_matching_browser(monkeypatch):
+    calls = []
+    executable = r"C:\Apps\Brave\brave.exe"
+    monkeypatch.setattr(windows, "_find_exe", lambda _app: executable)
+    monkeypatch.setattr(windows, "_safe_window_snapshot", lambda: {1: 10})
+    monkeypatch.setattr(
+        windows, "_focus_opened", lambda path, before: calls.append((path, before))
+    )
+    monkeypatch.setattr(windows.subprocess, "Popen", lambda *args, **kwargs: None)
+
+    windows.WindowsPlatform().open_url_in("brave", "https://example.com")
+
+    assert calls == [(executable, {1: 10})]
+
+
+def test_windows_default_web_open_focuses_resolved_default_browser(monkeypatch):
+    calls = []
+    executable = r"C:\Apps\Browser\browser.exe"
+    monkeypatch.setattr(
+        windows.webbrowser, "get", lambda: windows.webbrowser.WindowsDefault()
+    )
+    monkeypatch.setattr(windows, "_default_url_executable", lambda: executable)
+    monkeypatch.setattr(windows, "_safe_window_snapshot", lambda: {})
+    monkeypatch.setattr(
+        windows, "_focus_opened", lambda path, before: calls.append((path, before))
+    )
+    monkeypatch.setattr(base.webbrowser, "open", lambda url: calls.append(url) or True)
+
+    windows.WindowsPlatform().open_url("https://example.com")
+
+    assert calls == ["https://example.com", (executable, {})]
+
+
+def test_windows_does_not_guess_when_custom_url_handler_is_selected(monkeypatch):
+    calls = []
+    monkeypatch.setattr(windows.webbrowser, "get", lambda: object())
+    monkeypatch.setattr(
+        windows, "_default_url_executable",
+        lambda: pytest.fail("custom handlers must not use the Windows default"),
+    )
+    monkeypatch.setattr(windows, "_safe_window_snapshot", lambda: {})
+    monkeypatch.setattr(
+        windows, "_focus_opened", lambda *args: calls.append(args)
+    )
+    monkeypatch.setattr(base.webbrowser, "open", lambda _url: True)
+
+    windows.WindowsPlatform().open_url("https://example.com")
+
+    assert calls == []
+
+
+def test_windows_open_succeeds_when_focus_apis_fail(monkeypatch):
+    def unavailable():
+        raise OSError("focus unavailable")
+
+    monkeypatch.setattr(windows, "_find_exe", lambda _app: r"C:\Apps\app.exe")
+    monkeypatch.setattr(windows.subprocess, "Popen", lambda *_args, **_kwargs: None)
+    monkeypatch.setattr(windows, "_window_processes", unavailable)
+
+    windows.WindowsPlatform().open_url_in("app", "https://example.com")
+
+
+def test_focus_chooses_a_new_window_for_the_matching_executable(monkeypatch):
+    executable = r"C:\Apps\Browser\browser.exe"
+    snapshots = iter([{100: 10, 200: 20}])
+    monkeypatch.setattr(windows, "_window_processes", lambda: next(snapshots))
+    monkeypatch.setattr(
+        windows,
+        "_process_image_path",
+        lambda process_id: executable if process_id in {10, 20} else None,
+    )
+    focused = []
+    monkeypatch.setattr(windows, "_activate_window", focused.append)
+
+    windows._focus_opened(executable, {100: 10})
+
+    assert focused == [200]
+
+
+def test_focus_does_not_guess_between_multiple_matching_new_windows(monkeypatch):
+    executable = r"C:\Apps\Browser\browser.exe"
+    monkeypatch.setattr(windows, "_window_processes", lambda: {200: 20, 300: 30})
+    monkeypatch.setattr(
+        windows, "_process_image_path", lambda _process_id: executable
+    )
+    focused = []
+    monkeypatch.setattr(windows, "_activate_window", focused.append)
+
+    windows._focus_opened(executable, {})
+
+    assert focused == []
+
+
+def test_windows_activation_restores_only_minimised_windows(monkeypatch):
+    calls = []
+    state = {"minimised": True}
+    user32 = SimpleNamespace(
+        IsIconic=lambda _hwnd: state["minimised"],
+        ShowWindow=lambda hwnd, command: calls.append(
+            ("restore", hwnd, command)
+        ),
+        SetForegroundWindow=lambda hwnd: calls.append(("foreground", hwnd)) or True,
+    )
+    monkeypatch.setattr(windows, "_user32", lambda: user32)
+
+    windows._activate_window(42)
+    state["minimised"] = False
+    windows._activate_window(43)
+
+    assert calls == [
+        ("restore", 42, windows._SW_RESTORE),
+        ("foreground", 42),
+        ("foreground", 43),
+    ]
 
 
 def test_windows_uninstall_uses_registry_command_without_shell(monkeypatch):

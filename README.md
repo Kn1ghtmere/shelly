@@ -46,6 +46,7 @@ To run a local checkout instead:
 ## Try it
 
     open youtube search "lofi music"
+    open youtube play "outdoor boys" volume 50
     open brave and chrome
     list
     find report in documents
@@ -56,6 +57,14 @@ To run a local checkout instead:
 in the latest list or search. `delete` asks before moving files to the trash.
 For a known app, `uninstall brave` asks before using the Windows uninstaller.
 `delete app brave` only removes an app you added from Shelly's list.
+YouTube `play` opens the first regular video it can read from the results. If
+the results can't be read, it opens the search page instead and says why.
+The optional `volume` is from 0 to 100 and changes system volume. If system
+volume isn't supported, it still opens the video and tells me.
+On Windows Shelly tries to bring a uniquely matched app or browser window
+forward, restoring it if minimised. Windows can block focus changes, and Shelly
+won't guess when several matching windows exist. macOS and Linux keep their
+existing behaviour.
 
 ## Quotes
 

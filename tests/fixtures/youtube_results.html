@@ -1,0 +1,66 @@
+<!doctype html>
+<html>
+<body>
+<script>
+var ytInitialData = {
+  "contents": {
+    "results": [
+      {
+        "adSlotRenderer": {
+          "contents": [
+            {"videoRenderer": {
+              "videoId": "AdVideo0001",
+              "title": {"simpleText": "Sponsored result"},
+              "badges": [{"metadataBadgeRenderer": {"label": "Ad"}}]
+            }}
+          ]
+        }
+      },
+      {"videoRenderer": {
+        "videoId": "AdBadge0001",
+        "title": {"simpleText": "Sponsored by badge"},
+        "badges": [{"metadataBadgeRenderer": {"label": "Ad"}}]
+      }},
+      {
+        "reelItemRenderer": {
+          "videoRenderer": {
+            "videoId": "ShortVideo1",
+            "title": {"simpleText": "Short result"}
+          }
+        }
+      },
+      {
+        "playlistRenderer": {
+          "videos": [
+            {"videoRenderer": {
+              "videoId": "Playlist001",
+              "title": {"simpleText": "Playlist item"}
+            }}
+          ]
+        }
+      },
+      {"radioRenderer": {
+        "videoRenderer": {
+          "videoId": "RadioVideo1",
+          "title": {"simpleText": "Mix video"}
+        }
+      }},
+      {"channelRenderer": {"title": {"simpleText": "A channel"}}},
+      {"videoRenderer": {
+        "videoId": "bad\";alert(1)",
+        "title": {"simpleText": "Untrusted ID"}
+      }},
+      {"videoRenderer": {
+        "videoId": "Abc_123-XYZ",
+        "title": {"runs": [{"text": "Outdoor Boys sample result"}]}
+      }},
+      {"videoRenderer": {
+        "videoId": "LaterVideo1",
+        "title": {"simpleText": "Later result"}
+      }}
+    ]
+  }
+};
+</script>
+</body>
+</html>
