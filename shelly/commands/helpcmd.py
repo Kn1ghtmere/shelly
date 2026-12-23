@@ -44,6 +44,7 @@ TOPICS: dict[str, list[str]] = {
         "  delete old.txt        delete a.txt and b.txt        delete brave",
         "  delete app brave     (remove it from Shelly's app list, not from your PC)",
         "  uninstall brave      (use the system uninstaller)",
+        "Windows system apps can't be removed or uninstalled. A matching file or folder can still be deleted.",
     ],
     "show": [
         "Open your file explorer.",
@@ -58,6 +59,8 @@ TOPICS: dict[str, list[str]] = {
         "If YouTube's results can't be read, I open the search page and explain why.",
         "  open chrome search \"ben 10\"        open firefox        open notes.txt",
         "  open brave and chrome        (open both without repeating 'open')",
+        "  open task-manager        open file manager        open settings",
+        "Windows system apps use Windows' normal launch flow, including its UAC prompt when needed.",
         "  open youtube in brave        open youtube in brave search songs",
         "  open rythm using chrome        (a browser of your choice)",
         "  apps                (lists everything I know)",
@@ -116,7 +119,13 @@ TOPICS: dict[str, list[str]] = {
         "  Linux: desktop app launchers",
         "  apps               (show the apps and detected paths Shelly knows)",
     ],
-    "close": ["Close a program politely (it asks about unsaved work).", "  close notepad        close notepad and calculator"],
+    "close": [
+        "Close a program politely (it asks about unsaved work).",
+        "  close notepad        close notepad and calculator",
+        "I won't close explorer because Windows uses it for the desktop and taskbar.",
+        "If it's still running, I ask before forcing it. If Windows denies access, I ask before its UAC prompt.",
+        "Scripts never confirm these questions automatically.",
+    ],
     "music": [
         "Control whatever music is playing.",
         "  music play        music pause        music next        music previous        music vol 50",

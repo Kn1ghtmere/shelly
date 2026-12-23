@@ -68,8 +68,18 @@ def open_command(intent: Intent) -> Result:
     browser, chain, problem = _pick_browser(intent, book)
     if problem:
         return problem
+    return _open_with_browser(intent, book, browser, chain)
 
+
+def _open_with_browser(
+    intent: Intent,
+    book: appbook.AppBook,
+    browser: appbook.App | None,
+    chain: list[str],
+) -> Result:
     targets = _multiple_open_targets(intent.args, book) if browser is None and not chain else None
+    if isinstance(targets, Result):
+        return targets
     if targets is not None:
         lines, failed = [], False
         for target in targets:
@@ -88,26 +98,46 @@ def open_command(intent: Intent) -> Result:
             lines.append(message)
         return Result(not failed, "\n".join(lines))
 
-    app = book.find(intent.args[0])
-    if app is None:
+    prefix = book.find_prefix(intent.args)
+    if prefix is None:
         return _open_unknown(intent, book, browser, chain)
+    matches, consumed = prefix
+    rest = intent.args[consumed:]
+    if len(matches) > 1:
+        return _choose_app(
+            matches,
+            " ".join(intent.args[:consumed]),
+            lambda selected: _open_selected_app(
+                intent, selected, rest, browser, chain
+            ),
+        )
+    return _open_selected_app(intent, matches[0], rest, browser, chain)
+
+
+def _open_selected_app(
+    intent: Intent,
+    app: appbook.App,
+    rest: list[str],
+    browser: appbook.App | None,
+    chain: list[str],
+) -> Result:
     if chain:
         return Result.fail(
             f"'{app.name}' is an app, so 'in {chain[0]}' doesn't apply. "
             f"To open a site in a browser: open {app.name} using <browser>"
         )
 
-    if len(intent.args) > 3:
-        extra = " ".join(intent.args[2:])
+    if len(rest) > 2:
+        extra = " ".join(rest[1:])
         return Result.fail(
             f'That\'s a lot of words. If "{extra}" is one thing, put it in quotes: '
-            f'open {intent.args[0]} {intent.args[1]} "{extra}"'
+            f'open {app.name} {rest[0]} "{extra}"'
         )
 
     if (
         app.name == "youtube"
-        and len(intent.args) > 1
-        and intent.args[1].lower() == "play"
+        and len(rest) > 0
+        and rest[0].lower() == "play"
         and "play" in app.actions
     ):
         volume = _youtube_play_volume(intent)
@@ -115,13 +145,13 @@ def open_command(intent: Intent) -> Result:
             return volume
         return _play_youtube(
             app,
-            intent.args[2] if len(intent.args) > 2 else None,
+            rest[1] if len(rest) > 1 else None,
             browser,
             volume,
         )
 
     try:
-        message = _run(app, intent.args[1:], browser)
+        message = _run(app, rest, browser)
     except plat.PlatformError as error:
         return Result.fail(str(error))
     if isinstance(message, Result):
@@ -317,20 +347,62 @@ def _video_title(renderer: dict) -> str | None:
     return title_text or None
 
 
-def _multiple_open_targets(args: list[str], book: appbook.AppBook) -> list[appbook.App] | None:
-    if len(args) < 3 or len(args) % 2 == 0:
-        return None
-    targets = []
-    for index, word in enumerate(args):
-        if index % 2:
-            if word.lower() != "and":
+def _multiple_open_targets(
+    args: list[str], book: appbook.AppBook
+) -> list[appbook.App] | Result | None:
+    groups: list[list[str]] = []
+    current: list[str] = []
+    for word in args:
+        if word.lower() == "and":
+            if not current:
                 return None
-            continue
-        target = book.find(word)
-        if target is None:
+            groups.append(current)
+            current = []
+        else:
+            current.append(word)
+    if current:
+        groups.append(current)
+    if len(groups) < 2:
+        return None
+
+    matches_by_group = []
+    for group in groups:
+        prefix = book.find_prefix(group)
+        if prefix is None or prefix[1] != len(group):
             return None
-        targets.append(target)
-    return targets
+        matches_by_group.append(prefix[0])
+
+    def resolve(index: int, chosen: list[appbook.App]):
+        if index == len(groups):
+            return chosen
+        matches = matches_by_group[index]
+        if len(matches) == 1:
+            return resolve(index + 1, [*chosen, matches[0]])
+        return _choose_app(
+            matches,
+            " ".join(groups[index]),
+            lambda selected: resolve(index + 1, [*chosen, selected]),
+        )
+
+    return resolve(0, [])
+
+
+def _choose_app(matches: list[appbook.App], word: str, on_choice) -> Result:
+    choices = []
+    lines = []
+    for number, app in enumerate(matches, start=1):
+        label = app.name.replace("-", " ").replace("_", " ")
+        lines.append(f"  {number}. {label}")
+        choices.append(Choice(
+            str(number),
+            frozenset({str(number), app.name.casefold(), label.casefold()}),
+            lambda app=app: on_choice(app),
+        ))
+    return Result.asking(Ask(
+        f"Which app did you mean by '{word}'?\n" + "\n".join(lines),
+        choices,
+        hint_text=" / ".join(choice.label for choice in choices),
+    ))
 
 
 def _pick_browser(intent: Intent, book: appbook.AppBook):
@@ -338,20 +410,43 @@ def _pick_browser(intent: Intent, book: appbook.AppBook):
     chain = list(intent.containers.get("", []))
     using = intent.options.get("using")
     if using:
-        browser = book.find(using)
-        if browser is None:
+        matches = book.find_matches(using)
+        if not matches:
             guess = book.suggest(using)
             hint = f" Did you mean '{guess}'?" if guess else ""
             return None, chain, Result.fail(f"I don't know a browser called '{using}'.{hint}")
+        if len(matches) > 1:
+            return None, chain, _choose_app(
+                matches, using,
+                lambda selected: (
+                    _open_with_browser(intent, book, selected, chain)
+                    if selected.role == "browser"
+                    else Result.fail(
+                        f"'{selected.name}' isn't a browser. "
+                        "(When you add an app, choose 'browser' as its type.)"
+                    )
+                ),
+            )
+        browser = matches[0]
         if browser.role != "browser":
             return None, chain, Result.fail(
                 f"'{browser.name}' isn't a browser. (When you add an app, choose 'browser' as its type.)"
             )
         return browser, chain, None
     if len(chain) == 1:
-        candidate = book.find(chain[0])
-        if candidate is not None and candidate.role == "browser":
-            return candidate, [], None
+        matches = book.find_matches(chain[0])
+        if len(matches) > 1:
+            return None, [], _choose_app(
+                matches,
+                chain[0],
+                lambda selected: _open_with_browser(
+                    intent, book,
+                    selected if selected.role == "browser" else None,
+                    [] if selected.role == "browser" else chain,
+                ),
+            )
+        if matches and matches[0].role == "browser":
+            return matches[0], [], None
     return None, chain, None
 
 
@@ -359,6 +454,8 @@ def _run(app: appbook.App, rest: list[str], browser: appbook.App | None) -> "str
     system = plat.current()
 
     if app.kind == "app":
+        if app.windows_only and system.key != "windows":
+            return Result.fail(f"{app.name} is a Windows system app.")
         if browser is not None:
             return Result.fail(
                 f"{app.name} is a program, not a website, so it can't open inside {browser.name}."
@@ -525,26 +622,111 @@ def close(intent: Intent) -> Result:
     except appbook.AppConfigError as error:
         return Result.fail(str(error))
 
-    system = plat.current()
-    lines, failed = [], False
-    for name in names:
-        app = book.find(name)
-        if app is None:
+    def continue_close(index: int, lines: list[str], failed: bool) -> Result:
+        if index == len(names):
+            return Result(not failed, "\n".join(lines))
+        name = names[index]
+        matches = book.find_matches(name)
+        if not matches:
             guess = book.suggest(name)
-            lines.append(f"I don't know an app called '{name}'." + (f" Did you mean '{guess}'?" if guess else ""))
-            failed = True
-        elif app.kind == "web":
-            lines.append(f"{app.name} is a website, so it's a tab, not a program. I can't close tabs yet.")
-            failed = True
-        else:
+            message = f"I don't know an app called '{name}'."
+            if guess:
+                message += f" Did you mean '{guess}'?"
+            return continue_close(index + 1, [*lines, message], True)
+
+        def close_selected(app: appbook.App) -> Result:
+            if app.kind == "web":
+                message = (
+                    f"{app.name} is a website, so it's a tab, not a program. "
+                    "I can't close tabs yet."
+                )
+                return continue_close(index + 1, [*lines, message], True)
+            system = plat.current()
             process = app.process if system.key == "windows" else None
+            if system.key == "windows":
+                success_message = f"Closed {app.name}."
+            else:
+                success_message = (
+                    f"Asked {app.name} to close. "
+                    "(If it has unsaved work, it will ask you first.)"
+                )
+            closed = lambda: continue_close(  # noqa: E731
+                index + 1, [*lines, success_message], failed
+            )
             try:
                 system.close_app(app.launch_name(system.key), process or None)
-                lines.append(f"Asked {app.name} to close. (If it has unsaved work, it will ask you first.)")
+                return closed()
+            except plat.CloseAppError as error:
+                return _handle_close_error(
+                    app, error, closed, force=False, elevated=False
+                )
             except plat.PlatformError as error:
-                lines.append(str(error))
-                failed = True
-    return Result(not failed, "\n".join(lines))
+                return continue_close(index + 1, [*lines, str(error)], True)
+
+        if len(matches) > 1:
+            return _choose_app(matches, name, close_selected)
+        return close_selected(matches[0])
+
+    return continue_close(0, [], False)
+
+
+def _handle_close_error(
+    app: appbook.App,
+    error: plat.CloseAppError,
+    on_closed,
+    *,
+    force: bool,
+    elevated: bool,
+) -> Result:
+    if error.reason == "cancelled":
+        return Result.fail("Cancelled.")
+    if error.reason == "access-denied":
+        if elevated:
+            return Result.fail(str(error))
+        return Result.asking(Ask.yes_no(
+            f"Windows denied permission to close {app.name}. "
+            "Run only this taskkill through the normal Windows UAC prompt?",
+            lambda: _retry_close_app(
+                app, on_closed, force=force, elevated=True
+            ),
+            lambda: Result.fail("Cancelled."),
+        ))
+    if error.reason == "still-running":
+        if force:
+            return Result.fail(str(error))
+        return Result.asking(Ask.yes_no(
+            f"{app.name} is still running. Force close it?",
+            lambda: _retry_close_app(
+                app, on_closed, force=True, elevated=False
+            ),
+            lambda: Result.fail("Cancelled."),
+        ))
+    return Result.fail(str(error))
+
+
+def _retry_close_app(
+    app: appbook.App,
+    on_closed,
+    *,
+    force: bool,
+    elevated: bool,
+) -> Result:
+    system = plat.current()
+    process = app.process if system.key == "windows" else None
+    try:
+        system.close_app_with_options(
+            app.launch_name(system.key),
+            process or None,
+            force=force,
+            elevated=elevated,
+        )
+    except plat.CloseAppError as error:
+        return _handle_close_error(
+            app, error, on_closed, force=force, elevated=elevated
+        )
+    except plat.PlatformError as error:
+        return Result.fail(str(error))
+    return on_closed()
 
 
 # --- adding and removing your own apps ----------------------------------------
@@ -657,11 +839,14 @@ def uninstall(intent: Intent) -> Result:
         book = appbook.get_book()
     except appbook.AppConfigError as error:
         return Result.fail(str(error))
-    app = book.find(intent.args[0])
-    if app is None:
+    matches = book.find_matches(intent.args[0])
+    if not matches:
         guess = book.suggest(intent.args[0])
         hint = f" Did you mean '{guess}'?" if guess else ""
         return Result.fail(f"I don't know an app called '{intent.args[0]}'.{hint}")
+    if len(matches) > 1:
+        return _choose_app(matches, intent.args[0], _ask_uninstall)
+    app = matches[0]
     return _ask_uninstall(app)
 
 
@@ -678,11 +863,20 @@ def app_settings(intent: Intent) -> Result:
         user_book = appbook.AppBook.load([appbook.USER_FILE])
     except appbook.AppConfigError as error:
         return Result.fail(str(error))
-    app = book.find(intent.args[1])
-    if app is None:
+    matches = book.find_matches(intent.args[1])
+    if not matches:
         guess = book.suggest(intent.args[1])
         hint = f" Did you mean '{guess}'?" if guess else ""
         return Result.fail(f"I don't know an app called '{intent.args[1]}'.{hint}")
+    if len(matches) > 1:
+        return _choose_app(
+            matches, intent.args[1],
+            lambda selected: _configure_app(selected, user_book),
+        )
+    return _configure_app(matches[0], user_book)
+
+
+def _configure_app(app: appbook.App, user_book: appbook.AppBook) -> Result:
     if app.kind != "app":
         return Result.fail(f"{app.name} is a website, not an app.")
     if user_book.find(app.name) is None:
@@ -740,6 +934,8 @@ def _ask_uninstall(app: appbook.App) -> Result:
     if app.kind != "app":
         return Result.fail(f"{app.name} is a website, not an installed app.")
     system = plat.current()
+    if app.system and system.key == "windows":
+        return Result.fail(f"I can't uninstall the Windows system app {app.name}.")
     if not system.supports_uninstall:
         platform_name = {"linux": "Linux", "mac": "macOS"}.get(system.key, system.key)
         return Result.fail(f"App uninstall isn't supported on {platform_name}.")
@@ -803,12 +999,23 @@ def remove(intent: Intent) -> Result:
 
     name = intent.args[1].lower()
     try:
-        if appbook.remove_user_section(name):
-            return Result.success(f"Removed {name}.")
         book = appbook.get_book()
+        matches = book.find_matches(name)
     except appbook.AppConfigError as error:
         return Result.fail(str(error))
 
-    if book.find(name):
-        return Result.fail(f"'{name}' is built in, so I can only remove apps you added yourself.")
+    if len(matches) > 1:
+        return _choose_app(matches, name, _remove_selected_app)
+    if matches:
+        return _remove_selected_app(matches[0])
     return Result.fail(f"I don't have an app called '{name}'.")
+
+
+def _remove_selected_app(app: appbook.App) -> Result:
+    if app.system:
+        return Result.fail("Windows system apps can't be removed from Shelly.")
+    if appbook.remove_user_section(app.name):
+        return Result.success(f"Removed {app.name}.")
+    return Result.fail(
+        f"'{app.name}' is built in, so I can only remove apps you added yourself."
+    )

@@ -1,8 +1,8 @@
 import sys
 
-from .base import Platform, PlatformError
+from .base import CloseAppError, Platform, PlatformError
 
-__all__ = ["Platform", "PlatformError", "current", "set_current"]
+__all__ = ["CloseAppError", "Platform", "PlatformError", "current", "set_current"]
 
 _current: Platform | None = None
 

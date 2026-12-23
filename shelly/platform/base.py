@@ -7,6 +7,14 @@ class PlatformError(Exception):
     """Something the operating system couldn't do. The message is for humans."""
 
 
+class CloseAppError(PlatformError):
+    """A close failure with a stable reason for the command layer."""
+
+    def __init__(self, reason: str, message: str):
+        super().__init__(message)
+        self.reason = reason
+
+
 @dataclass(frozen=True)
 class InstalledApp:
     name: str
@@ -40,6 +48,14 @@ class Platform:
     def close_app(self, name: str, process: str | None = None) -> None:
         """Politely ask a program to close (it may still ask about unsaved work)."""
         raise NotImplementedError
+
+    def close_app_with_options(
+        self, name: str, process: str | None = None, *, force: bool = False,
+        elevated: bool = False,
+    ) -> None:
+        if force or elevated:
+            raise PlatformError("This platform can't close apps with elevated permissions.")
+        self.close_app(name, process)
 
     def uninstall_app(
         self, name: str, launch: str | None = None, process: str | None = None

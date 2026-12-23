@@ -36,6 +36,8 @@ class App:
     launch: dict[str, str] = field(default_factory=dict)
     role: str = ""  # "browser" for browsers: sites can be opened in them
     process: str = ""  # program name to close, when it differs from the launch name
+    system: bool = False
+    windows_only: bool = False
 
     def launch_name(self, platform_key: str) -> str:
         return self.launch.get(platform_key) or self.launch.get("name") or self.name
@@ -44,11 +46,15 @@ class App:
 class AppBook:
     def __init__(self, apps: dict[str, App]):
         self._apps = apps
-        self._lookup: dict[str, App] = {}
+        self._exact_names: dict[str, list[App]] = {}
+        self._exact_aliases: dict[str, list[App]] = {}
+        self._normalized_lookup: dict[str, list[App]] = {}
         for app in apps.values():
-            self._lookup[app.name] = app
+            _add_lookup(self._exact_names, app.name.casefold(), app)
             for alias in app.aliases:
-                self._lookup[alias] = app
+                _add_lookup(self._exact_aliases, alias.casefold(), app)
+            for name in (app.name, *app.aliases):
+                _add_lookup(self._normalized_lookup, _normalize_name(name), app)
 
     @classmethod
     def load(cls, files: list[Path]) -> "AppBook":
@@ -64,17 +70,47 @@ class AppBook:
                 raise AppConfigError(f"I couldn't read {file}: {error}") from error
             for name, spec in raw.items():
                 try:
-                    apps[name.lower()] = _parse_app(name, spec)
+                    parsed = _parse_app(name, spec)
+                    previous = apps.get(name.lower())
+                    if previous is not None and previous.system:
+                        parsed.system = True
+                        parsed.windows_only = parsed.windows_only or previous.windows_only
+                    apps[name.lower()] = parsed
                 except AppConfigError as error:
                     raise AppConfigError(f"{file}: {error}") from error
         return cls(apps)
 
     def find(self, word: str) -> App | None:
-        return self._lookup.get(word.lower())
+        matches = self.find_matches(word)
+        return matches[0] if len(matches) == 1 else None
+
+    def find_matches(self, word: str) -> list[App]:
+        exact_name = self._exact_names.get(word.casefold())
+        if exact_name:
+            return list(exact_name)
+        exact_alias = self._exact_aliases.get(word.casefold())
+        if exact_alias:
+            return list(exact_alias)
+        return list(self._normalized_lookup.get(_normalize_name(word), []))
+
+    def find_prefix(self, words: list[str]) -> tuple[list[App], int] | None:
+        for count in range(len(words), 0, -1):
+            matches = self.find_matches(" ".join(words[:count]))
+            if matches:
+                return matches, count
+        return None
 
     def suggest(self, word: str) -> str | None:
-        match = difflib.get_close_matches(word.lower(), list(self._lookup), n=1, cutoff=0.6)
-        return self._lookup[match[0]].name if match else None
+        match = difflib.get_close_matches(
+            word.casefold(),
+            list(dict.fromkeys([*self._exact_names, *self._exact_aliases])),
+            n=1,
+            cutoff=0.6,
+        )
+        if not match:
+            return None
+        matches = self.find_matches(match[0])
+        return matches[0].name if len(matches) == 1 else None
 
     def all(self) -> list[App]:
         return [self._apps[name] for name in sorted(self._apps)]
@@ -111,7 +147,19 @@ def _parse_app(name: str, spec: object) -> App:
         launch=launch,
         role=str(spec.get("role", "")).lower(),
         process=str(spec.get("process", "")),
+        system=bool(spec.get("system", False)),
+        windows_only=bool(spec.get("windows_only", False)),
     )
+
+
+def _normalize_name(name: str) -> str:
+    return re.sub(r"[\s_-]+", "", name.casefold())
+
+
+def _add_lookup(lookup: dict[str, list[App]], key: str, app: App) -> None:
+    matches = lookup.setdefault(key, [])
+    if all(existing.name != app.name for existing in matches):
+        matches.append(app)
 
 
 _book: AppBook | None = None

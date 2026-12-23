@@ -113,6 +113,7 @@ aliases = ["editor"]
 windows = "notepad"
 mac = "TextEdit"
 linux = "gedit"
+system = true
 
 [calculator]
 type = "app"
@@ -121,6 +122,84 @@ aliases = ["calc"]
 windows = "calc"
 mac = "Calculator"
 linux = "gnome-calculator"
+system = true
+
+[task-manager]
+type = "app"
+aliases = ["taskmgr", "Task Manager"]
+windows = "taskmgr.exe"
+process = "Taskmgr.exe"
+system = true
+windows_only = true
+
+[file-explorer]
+type = "app"
+aliases = ["explorer", "file manager", "files"]
+windows = "explorer.exe"
+process = "explorer.exe"
+system = true
+windows_only = true
+
+[settings]
+type = "app"
+aliases = ["windows settings"]
+windows = "ms-settings:"
+system = true
+windows_only = true
+
+[control-panel]
+type = "app"
+aliases = ["control panel"]
+windows = "control.exe"
+process = "control.exe"
+system = true
+windows_only = true
+
+[paint]
+type = "app"
+windows = "mspaint.exe"
+process = "mspaint.exe"
+system = true
+windows_only = true
+
+[command-prompt]
+type = "app"
+aliases = ["cmd", "command prompt"]
+windows = "cmd.exe"
+process = "cmd.exe"
+system = true
+windows_only = true
+
+[powershell]
+type = "app"
+windows = "powershell.exe"
+process = "powershell.exe"
+system = true
+windows_only = true
+
+[snipping-tool]
+type = "app"
+aliases = ["snippingtool", "snip"]
+windows = "SnippingTool.exe"
+process = "SnippingTool.exe"
+system = true
+windows_only = true
+
+[registry-editor]
+type = "app"
+aliases = ["regedit", "registry editor"]
+windows = "regedit.exe"
+process = "regedit.exe"
+system = true
+windows_only = true
+
+[device-manager]
+type = "app"
+aliases = ["devmgmt", "device manager"]
+windows = "devmgmt.msc"
+process = "mmc.exe"
+system = true
+windows_only = true
 
 [vscode]
 type = "app"

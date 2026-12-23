@@ -5,7 +5,10 @@ import pytest
 
 from shelly.commands import basic
 from shelly.core.engine import answer, run_chain, run_line
-from shelly.core import session
+from shelly.core import appbook, session
+from shelly import platform as plat
+from shelly.platform import windows
+from shelly.platform.base import CloseAppError
 from shelly.ui import completion
 
 
@@ -189,6 +192,89 @@ def test_close_several(fake):
     assert [c[0] for c in fake.closed] == ["chrome", "notepad"]
 
 
+def test_close_access_denied_requires_user_and_uac_confirmation(fake, monkeypatch):
+    fake.key = "windows"
+
+    def denied(_name, _process=None):
+        raise CloseAppError("access-denied", "Windows denied permission.")
+
+    calls = []
+
+    def elevated(_name, _process=None, *, force=False, elevated=False):
+        calls.append((force, elevated))
+        raise CloseAppError("cancelled", "Cancelled.")
+
+    monkeypatch.setattr(fake, "close_app", denied)
+    monkeypatch.setattr(fake, "close_app_with_options", elevated)
+
+    declined = run_line("close brave")
+    assert declined.ask is not None
+    assert "UAC prompt" in declined.ask.prompt
+    assert answer(declined.ask, "no").message == "Cancelled."
+    assert calls == []
+
+    approved = run_line("close brave")
+    cancelled_uac = answer(approved.ask, "yes")
+    assert calls == [(False, True)]
+    assert not cancelled_uac.ok
+    assert cancelled_uac.message == "Cancelled."
+
+
+def test_close_still_running_requires_confirmation_before_force(fake, monkeypatch):
+    fake.key = "windows"
+
+    def still_running(_name, _process=None):
+        raise CloseAppError("still-running", "brave.exe is still running.")
+
+    calls = []
+    monkeypatch.setattr(fake, "close_app", still_running)
+    monkeypatch.setattr(
+        fake,
+        "close_app_with_options",
+        lambda _name, _process=None, *, force=False, elevated=False:
+            calls.append((force, elevated)),
+    )
+
+    declined = run_line("close brave")
+    assert declined.ask is not None
+    assert "still running" in declined.ask.prompt
+    assert answer(declined.ask, "no").message == "Cancelled."
+    assert calls == []
+
+    approved = run_line("close brave")
+    completed = answer(approved.ask, "yes")
+    assert completed.ok
+    assert completed.message == "Closed brave."
+    assert calls == [(True, False)]
+
+
+def test_close_already_added_shortcut_uses_the_actual_process(fake, tmp_path, monkeypatch):
+    shortcut = tmp_path / "Discord.lnk"
+    shortcut.write_text("fake shortcut", encoding="utf-8")
+    appbook.append_user_section(
+        "discord", {"type": "app", "windows": str(shortcut)}
+    )
+    plat.set_current(windows.WindowsPlatform())
+    monkeypatch.setattr(
+        windows, "_shortcut_details",
+        lambda _path: (r"C:\Apps\Update.exe", "--processStart Discord.exe"),
+    )
+    snapshots = iter([[(21, "Discord.exe")], []])
+    monkeypatch.setattr(windows, "_process_entries", lambda: next(snapshots))
+    calls = []
+    monkeypatch.setattr(
+        windows.subprocess, "run",
+        lambda command, **_kwargs: calls.append(command)
+        or type("Done", (), {"returncode": 0})(),
+    )
+
+    result = run_line("close discord")
+
+    assert result.ok
+    assert result.message == "Closed discord."
+    assert calls == [["taskkill", "/IM", "Discord.exe"]]
+
+
 def test_process_names_are_windows_only(fake):
     fake.key = "mac"
     run_line("close notepad")
@@ -216,7 +302,9 @@ def test_close_needs_a_name(fake):
 
 
 def test_close_mentions_unsaved_work(fake):
-    assert "unsaved" in run_line("close notepad").message
+    result = run_line("close notepad")
+    assert result.ok
+    assert result.message == "Closed notepad."
 
 
 # --- music and volume ----------------------------------------------------------------------------------
@@ -369,6 +457,44 @@ def test_uninstall_runs_only_after_yes(fake):
 
     assert result.ok
     assert fake.uninstalled == [("brave", "brave", "brave.exe")]
+
+
+def test_windows_system_apps_cannot_be_uninstalled_or_removed(fake):
+    fake.key = "windows"
+    uninstall = run_line("uninstall task-manager")
+    remove = run_line("delete app task-manager")
+    delete = run_line("delete task-manager")
+
+    assert not uninstall.ok and "system app" in uninstall.message
+    assert not remove.ok and "system apps can't be removed" in remove.message
+    assert not delete.ok and "system app" in delete.message
+    assert uninstall.ask is remove.ask is delete.ask is None
+    assert fake.uninstalled == []
+
+
+def test_user_override_cannot_remove_a_builtin_system_app(fake):
+    appbook.append_user_section(
+        "task-manager", {"type": "app", "windows": "notepad.exe"}
+    )
+
+    result = run_line("remove app task-manager")
+
+    assert not result.ok
+    assert "system apps can't be removed" in result.message
+    assert "task-manager" in appbook.USER_FILE.read_text(encoding="utf-8")
+
+
+def test_delete_still_trashes_a_file_with_a_system_app_name(work, fake):
+    file = work / "task-manager"
+    file.write_text("keep")
+
+    result = run_line("delete task-manager")
+
+    assert result.ask is not None
+    completed = answer(result.ask, "yes")
+    assert completed.ok
+    assert fake.trashed == [file]
+    assert fake.uninstalled == []
 
 
 def test_uninstall_rejects_websites_and_unknown_apps(fake):

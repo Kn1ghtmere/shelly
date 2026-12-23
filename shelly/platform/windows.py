@@ -9,7 +9,7 @@ import time
 import webbrowser
 from pathlib import Path
 
-from .base import InstalledApp, Platform, PlatformError
+from .base import CloseAppError, InstalledApp, Platform, PlatformError
 
 _NO_WINDOW = getattr(subprocess, "CREATE_NO_WINDOW", 0)
 _DETACHED_PROCESS = getattr(subprocess, "DETACHED_PROCESS", 0x00000008)
@@ -18,6 +18,9 @@ _DETACHED_PROCESS = getattr(subprocess, "DETACHED_PROCESS", 0x00000008)
 _VK_MEDIA = {"play": 0xB3, "pause": 0xB3, "stop": 0xB2, "next": 0xB0, "previous": 0xB1}
 _VK_VOLUME_DOWN = 0xAE
 _VK_VOLUME_UP = 0xAF
+_SHELL_LAUNCHERS = {"cmd.exe", "powershell.exe"}
+_FORCE_CLOSE_TIMEOUT = 5.0
+_FORCE_CLOSE_POLL_INTERVAL = 0.2
 
 
 class WindowsPlatform(Platform):
@@ -120,11 +123,45 @@ ConvertTo-Json -InputObject @($apps) -Compress
                     _add_detected_app(apps, str(name), path)
 
     def open_app(self, name: str) -> None:
+        if name.casefold().endswith(".lnk"):
+            before = _safe_window_snapshot()
+            try:
+                process_name = _shortcut_process_name(name)
+            except CloseAppError:
+                process_name = None
+            try:
+                os.startfile(name)  # type: ignore[attr-defined]
+            except OSError as error:
+                raise _launch_error(name, error) from error
+            if process_name:
+                _focus_process_name(process_name, before)
+            return
+
+        if _is_shell_target(name):
+            executable = _focus_executable(name)
+            before = _safe_window_snapshot() if executable else {}
+            try:
+                os.startfile(name)  # type: ignore[attr-defined]
+            except OSError as error:
+                raise _launch_error(name, error) from error
+            if executable:
+                _focus_opened(executable, before)
+            return
+
         found = shutil.which(name)
         if found:
             before = _safe_window_snapshot()
-            subprocess.Popen(
+            if ntpath.basename(found).casefold() in _SHELL_LAUNCHERS:
+                try:
+                    os.startfile(found)  # type: ignore[attr-defined]
+                except OSError as error:
+                    raise _launch_error(name, error) from error
+                _focus_opened(found, before)
+                return
+            _launch_with_shell_on_elevation(
                 [found],
+                found,
+                name,
                 stdin=subprocess.DEVNULL,
                 stdout=subprocess.DEVNULL,
                 stderr=subprocess.DEVNULL,
@@ -133,24 +170,28 @@ ConvertTo-Json -InputObject @($apps) -Compress
             _focus_opened(found, before)
             return
         try:
-            executable = _find_exe(name)
+            executable = _focus_executable(name)
         except Exception:
             executable = None
         before = _safe_window_snapshot() if executable else {}
         try:
             os.startfile(name)  # type: ignore[attr-defined]
-            if executable:
-                _focus_opened(executable, before)
-            return
-        except OSError:
-            raise PlatformError(f"I couldn't start '{name}'. Is it installed?")
+        except OSError as error:
+            raise _launch_error(name, error) from error
+        if executable:
+            _focus_opened(executable, before)
 
     def open_url_in(self, app: str, url: str) -> None:
         exe = _find_exe(app)
         if exe is None:
             raise PlatformError(f"I couldn't find '{app}'. Is it installed?")
         before = _safe_window_snapshot()
-        subprocess.Popen([exe, url])
+        _launch_with_shell_on_elevation(
+            [exe, url],
+            exe,
+            app,
+            arguments=subprocess.list2cmdline([url]),
+        )
         _focus_opened(exe, before)
 
     def open_url(self, url: str) -> None:
@@ -170,12 +211,74 @@ ConvertTo-Json -InputObject @($apps) -Compress
             _focus_opened(executable, before)
 
     def close_app(self, name: str, process: str | None = None) -> None:
-        image = process or _image_name(name)
-        done = subprocess.run(
-            ["taskkill", "/IM", image], capture_output=True, text=True, creationflags=_NO_WINDOW
+        image = _close_process_name(name, process)
+        if ntpath.basename(image).casefold() == "explorer.exe":
+            raise PlatformError(
+                "I won't close explorer.exe because Windows uses it for the desktop and taskbar."
+            )
+        self._close_image(image)
+
+    def close_app_with_options(
+        self, name: str, process: str | None = None, *, force: bool = False,
+        elevated: bool = False,
+    ) -> None:
+        image = _close_process_name(name, process)
+        if ntpath.basename(image).casefold() == "explorer.exe":
+            raise PlatformError(
+                "I won't close explorer.exe because Windows uses it for the desktop and taskbar."
+            )
+        self._close_image(image, force=force, elevated=elevated)
+
+    @staticmethod
+    def _close_image(image: str, *, force: bool = False, elevated: bool = False) -> None:
+        if not _process_is_running(image):
+            raise CloseAppError("not-running", f"I don't see {image} running.")
+        if elevated:
+            return_code = _run_elevated_taskkill(image, force=force)
+        else:
+            command = ["taskkill"]
+            if force:
+                command.extend(["/F", "/T"])
+            command.extend(["/IM", image])
+            try:
+                done = subprocess.run(
+                    command, capture_output=True, text=True, creationflags=_NO_WINDOW
+                )
+            except OSError as error:
+                raise CloseAppError(
+                    "failed", f"I couldn't run taskkill for {image}: {error}"
+                ) from error
+            return_code = done.returncode
+
+        if not _process_is_running(image):
+            return
+        if return_code == 5:
+            raise CloseAppError(
+                "access-denied",
+                f"Windows denied permission to close {image}.",
+            )
+        if force:
+            if _wait_for_process_exit(image):
+                return
+            if return_code == 0:
+                raise CloseAppError(
+                    "still-running",
+                    f"{image} is still running after force close; it may have restarted.",
+                )
+            raise CloseAppError(
+                "failed",
+                f"taskkill couldn't close {image} (Windows exit code {return_code}); "
+                "the process is still running or restarted.",
+            )
+        if return_code == 0:
+            raise CloseAppError(
+                "still-running", f"{image} is still running after the close request."
+            )
+        raise CloseAppError(
+            "failed",
+            f"taskkill couldn't close {image} (Windows exit code {return_code}); "
+            "the process is still running.",
         )
-        if done.returncode != 0:
-            raise PlatformError(f"I don't see {image} running.")
 
     def uninstall_app(
         self, name: str, launch: str | None = None, process: str | None = None
@@ -245,6 +348,265 @@ def _image_name(name: str) -> str:
     return base if base.lower().endswith(".exe") else base + ".exe"
 
 
+def _close_process_name(name: str, process: str | None) -> str:
+    shortcut = name if name.casefold().endswith(".lnk") else (
+        process if process and process.casefold().endswith(".lnk") else None
+    )
+    if shortcut:
+        return _shortcut_process_name(shortcut)
+    return ntpath.basename(process) if process else _image_name(name)
+
+
+def _shortcut_process_name(path: str) -> str:
+    target, arguments = _shortcut_details(path)
+    try:
+        parsed = [part.strip('"') for part in shlex.split(arguments, posix=False)]
+    except ValueError as error:
+        raise CloseAppError(
+            "process-unknown", f"I couldn't determine the process for shortcut '{path}'."
+        ) from error
+
+    process_start = None
+    for index, argument in enumerate(parsed):
+        if argument.casefold() == "--processstart" and index + 1 < len(parsed):
+            process_start = parsed[index + 1]
+            break
+        if argument.casefold().startswith("--processstart="):
+            process_start = argument.split("=", 1)[1]
+            break
+
+    executable = process_start or target
+    image = ntpath.basename(executable.strip('"'))
+    if not image or ntpath.splitext(image)[1].casefold() != ".exe":
+        raise CloseAppError(
+            "process-unknown", f"I couldn't determine the process for shortcut '{path}'."
+        )
+    if not process_start and image.casefold() == "update.exe":
+        raise CloseAppError(
+            "process-unknown",
+            f"I couldn't determine the app process for shortcut '{path}'; "
+            "I won't target the generic Update.exe launcher.",
+        )
+    return image
+
+
+def _shortcut_details(path: str) -> tuple[str, str]:
+    shortcut = path if os.path.isfile(path) else shutil.which(path)
+    if not shortcut:
+        raise CloseAppError(
+            "process-unknown", f"I couldn't find shortcut '{path}' to determine its process."
+        )
+    script = r"""
+$ErrorActionPreference = 'Stop'
+$shell = New-Object -ComObject WScript.Shell
+$link = $shell.CreateShortcut($env:SHELLY_SHORTCUT)
+[pscustomobject]@{ target = $link.TargetPath; arguments = $link.Arguments } |
+    ConvertTo-Json -Compress
+"""
+    try:
+        done = subprocess.run(
+            ["powershell", "-NoProfile", "-NonInteractive", "-Command", script],
+            env={**os.environ, "SHELLY_SHORTCUT": shortcut},
+            capture_output=True,
+            text=True,
+            creationflags=_NO_WINDOW,
+        )
+    except OSError as error:
+        raise CloseAppError(
+            "process-unknown", f"I couldn't read shortcut '{path}' to determine its process."
+        ) from error
+    if done.returncode != 0:
+        raise CloseAppError(
+            "process-unknown", f"I couldn't read shortcut '{path}' to determine its process."
+        )
+    try:
+        details = json.loads(done.stdout)
+        target = details["target"]
+        arguments = details["arguments"] or ""
+        if not isinstance(target, str) or not isinstance(arguments, str):
+            raise TypeError
+    except (json.JSONDecodeError, KeyError, TypeError, ValueError) as error:
+        raise CloseAppError(
+            "process-unknown", f"I couldn't determine the process for shortcut '{path}'."
+        ) from error
+    return target, arguments
+
+
+def _process_entries() -> list[tuple[int, str]]:
+    import ctypes
+    from ctypes import wintypes
+
+    class ProcessEntry32(ctypes.Structure):
+        _fields_ = [
+            ("dwSize", wintypes.DWORD),
+            ("cntUsage", wintypes.DWORD),
+            ("th32ProcessID", wintypes.DWORD),
+            ("th32DefaultHeapID", ctypes.c_size_t),
+            ("th32ModuleID", wintypes.DWORD),
+            ("cntThreads", wintypes.DWORD),
+            ("th32ParentProcessID", wintypes.DWORD),
+            ("pcPriClassBase", wintypes.LONG),
+            ("dwFlags", wintypes.DWORD),
+            ("szExeFile", wintypes.WCHAR * 260),
+        ]
+
+    kernel32 = ctypes.WinDLL("kernel32", use_last_error=True)
+    kernel32.CreateToolhelp32Snapshot.argtypes = [wintypes.DWORD, wintypes.DWORD]
+    kernel32.CreateToolhelp32Snapshot.restype = wintypes.HANDLE
+    kernel32.Process32FirstW.argtypes = [wintypes.HANDLE, ctypes.POINTER(ProcessEntry32)]
+    kernel32.Process32FirstW.restype = wintypes.BOOL
+    kernel32.Process32NextW.argtypes = [wintypes.HANDLE, ctypes.POINTER(ProcessEntry32)]
+    kernel32.Process32NextW.restype = wintypes.BOOL
+    kernel32.CloseHandle.argtypes = [wintypes.HANDLE]
+    kernel32.CloseHandle.restype = wintypes.BOOL
+
+    snapshot = kernel32.CreateToolhelp32Snapshot(0x00000002, 0)
+    if snapshot == ctypes.c_void_p(-1).value:
+        raise ctypes.WinError(ctypes.get_last_error())
+    entries: list[tuple[int, str]] = []
+    try:
+        entry = ProcessEntry32()
+        entry.dwSize = ctypes.sizeof(entry)
+        if not kernel32.Process32FirstW(snapshot, ctypes.byref(entry)):
+            error = ctypes.get_last_error()
+            if error == 18:
+                return entries
+            raise ctypes.WinError(error)
+        while True:
+            entries.append((int(entry.th32ProcessID), entry.szExeFile))
+            if not kernel32.Process32NextW(snapshot, ctypes.byref(entry)):
+                error = ctypes.get_last_error()
+                if error != 18:
+                    raise ctypes.WinError(error)
+                return entries
+    finally:
+        kernel32.CloseHandle(snapshot)
+
+
+def _process_is_running(image: str) -> bool:
+    try:
+        return any(
+            process_name.casefold() == ntpath.basename(image).casefold()
+            for _, process_name in _process_entries()
+        )
+    except OSError as error:
+        raise CloseAppError(
+            "unknown", f"I couldn't check whether {image} is running: {error}"
+        ) from error
+
+
+def _wait_for_process_exit(image: str) -> bool:
+    deadline = time.monotonic() + _FORCE_CLOSE_TIMEOUT
+    while True:
+        remaining = deadline - time.monotonic()
+        if remaining <= 0:
+            return not _process_is_running(image)
+        time.sleep(min(_FORCE_CLOSE_POLL_INTERVAL, remaining))
+        if not _process_is_running(image):
+            return True
+
+
+def _run_elevated_taskkill(image: str, *, force: bool) -> int:
+    import ctypes
+    from ctypes import wintypes
+
+    class ShellExecuteInfo(ctypes.Structure):
+        _fields_ = [
+            ("cbSize", wintypes.DWORD),
+            ("fMask", wintypes.ULONG),
+            ("hwnd", wintypes.HWND),
+            ("lpVerb", wintypes.LPCWSTR),
+            ("lpFile", wintypes.LPCWSTR),
+            ("lpParameters", wintypes.LPCWSTR),
+            ("lpDirectory", wintypes.LPCWSTR),
+            ("nShow", ctypes.c_int),
+            ("hInstApp", wintypes.HINSTANCE),
+            ("lpIDList", ctypes.c_void_p),
+            ("lpClass", wintypes.LPCWSTR),
+            ("hkeyClass", wintypes.HKEY),
+            ("dwHotKey", wintypes.DWORD),
+            ("hIcon", wintypes.HANDLE),
+            ("hProcess", wintypes.HANDLE),
+        ]
+
+    args = []
+    if force:
+        args.extend(["/F", "/T"])
+    args.extend(["/IM", image])
+    taskkill = os.path.join(
+        os.environ.get("SystemRoot", r"C:\Windows"), "System32", "taskkill.exe"
+    )
+    info = ShellExecuteInfo()
+    info.cbSize = ctypes.sizeof(info)
+    info.fMask = 0x00000040
+    info.lpVerb = "runas"
+    info.lpFile = taskkill
+    info.lpParameters = subprocess.list2cmdline(args)
+    info.nShow = 0
+    shell32 = ctypes.WinDLL("shell32", use_last_error=True)
+    shell32.ShellExecuteExW.argtypes = [ctypes.POINTER(ShellExecuteInfo)]
+    shell32.ShellExecuteExW.restype = wintypes.BOOL
+    if not shell32.ShellExecuteExW(ctypes.byref(info)):
+        error = ctypes.get_last_error()
+        if error == 1223:
+            raise CloseAppError("cancelled", "Cancelled.")
+        if error == 5:
+            raise CloseAppError("access-denied", "Windows denied permission to run taskkill.")
+        raise CloseAppError("failed", f"Windows couldn't start taskkill (error {error}).")
+
+    kernel32 = ctypes.WinDLL("kernel32", use_last_error=True)
+    kernel32.WaitForSingleObject.argtypes = [wintypes.HANDLE, wintypes.DWORD]
+    kernel32.WaitForSingleObject.restype = wintypes.DWORD
+    kernel32.GetExitCodeProcess.argtypes = [
+        wintypes.HANDLE, ctypes.POINTER(wintypes.DWORD)
+    ]
+    kernel32.GetExitCodeProcess.restype = wintypes.BOOL
+    kernel32.CloseHandle.argtypes = [wintypes.HANDLE]
+    kernel32.CloseHandle.restype = wintypes.BOOL
+    try:
+        if kernel32.WaitForSingleObject(info.hProcess, 0xFFFFFFFF) != 0:
+            raise CloseAppError("failed", "Windows couldn't wait for taskkill to finish.")
+        exit_code = wintypes.DWORD()
+        if not kernel32.GetExitCodeProcess(info.hProcess, ctypes.byref(exit_code)):
+            error = ctypes.get_last_error()
+            raise CloseAppError(
+                "failed", f"Windows couldn't read taskkill's exit code (error {error})."
+            )
+        return int(exit_code.value)
+    finally:
+        kernel32.CloseHandle(info.hProcess)
+
+
+def _launch_error(name: str, error: OSError) -> PlatformError:
+    if getattr(error, "winerror", None) == 1223:
+        return PlatformError("Cancelled.")
+    return PlatformError(f"I couldn't start '{name}': {error}")
+
+
+def _launch_with_shell_on_elevation(
+    command: list[str],
+    shell_target: str,
+    display_name: str,
+    *,
+    arguments: str | None = None,
+    **popen_options,
+) -> None:
+    try:
+        subprocess.Popen(command, **popen_options)
+    except OSError as error:
+        if getattr(error, "winerror", None) != 740:
+            raise _launch_error(display_name, error) from error
+        try:
+            if arguments is None:
+                os.startfile(shell_target)  # type: ignore[attr-defined]
+            else:
+                os.startfile(  # type: ignore[attr-defined]
+                    shell_target, arguments=arguments
+                )
+        except OSError as shell_error:
+            raise _launch_error(display_name, shell_error) from shell_error
+
+
 def _display_icon_path(value: str) -> Path | None:
     value = os.path.expandvars(value.strip())
     quoted = re.match(r'^"([^"]+)"(?:,\s*-?\d+)?$', value)
@@ -286,6 +648,19 @@ def _find_exe(name: str) -> str | None:
         if os.path.isfile(value):
             return value
     return None
+
+
+def _focus_executable(name: str) -> str | None:
+    executable = _find_exe(name)
+    if executable is None and name.casefold().endswith(".msc"):
+        return _find_exe("mmc.exe")
+    return executable
+
+
+def _is_shell_target(name: str) -> bool:
+    return name.casefold().endswith(".msc") or bool(
+        re.match(r"^[a-z][a-z0-9+.-]*:", name, re.IGNORECASE)
+    )
 
 
 _FOCUS_TIMEOUT = 0.75
@@ -377,8 +752,20 @@ def _path_key(path: str) -> str:
 
 def _focus_opened(executable: str, before: dict[int, int]) -> None:
     """Focus a unique window for this executable; focusing never fails an open."""
+    _focus_matching(before, target_path=_path_key(executable))
+
+
+def _focus_process_name(process_name: str, before: dict[int, int]) -> None:
+    _focus_matching(before, target_name=ntpath.basename(process_name).casefold())
+
+
+def _focus_matching(
+    before: dict[int, int],
+    *,
+    target_path: str | None = None,
+    target_name: str | None = None,
+) -> None:
     try:
-        target = _path_key(executable)
         image_paths = {
             process_id: _process_image_path(process_id)
             for process_id in set(before.values())
@@ -390,8 +777,9 @@ def _focus_opened(executable: str, before: dict[int, int]) -> None:
                 image_paths[process_id] = _process_image_path(process_id)
             matching = [
                 hwnd for hwnd, process_id in current.items()
-                if image_paths.get(process_id)
-                and _path_key(image_paths[process_id]) == target
+                if _matches_focus_target(
+                    image_paths.get(process_id), target_path, target_name
+                )
             ]
             new_windows = [hwnd for hwnd in matching if hwnd not in before]
             if len(new_windows) == 1:
@@ -407,6 +795,16 @@ def _focus_opened(executable: str, before: dict[int, int]) -> None:
             time.sleep(_FOCUS_POLL_INTERVAL)
     except Exception:
         return
+
+
+def _matches_focus_target(
+    image_path: str | None, target_path: str | None, target_name: str | None
+) -> bool:
+    if image_path is None:
+        return False
+    if target_path is not None:
+        return _path_key(image_path) == target_path
+    return bool(target_name and ntpath.basename(image_path).casefold() == target_name)
 
 
 def _activate_window(hwnd: int) -> None:

@@ -48,6 +48,10 @@ To run a local checkout instead:
     open youtube search "lofi music"
     open youtube play "outdoor boys" volume 50
     open brave and chrome
+    open task-manager
+    open file manager
+    open settings
+    close notepad
     list
     find report in documents
     open 2
@@ -63,8 +67,8 @@ The optional `volume` is from 0 to 100 and changes system volume. If system
 volume isn't supported, it still opens the video and tells me.
 On Windows Shelly tries to bring a uniquely matched app or browser window
 forward, restoring it if minimised. Windows can block focus changes, and Shelly
-won't guess when several matching windows exist. macOS and Linux keep their
-existing behaviour.
+won't guess when several matching windows exist or an app doesn't expose a
+matchable executable. macOS and Linux keep their existing behaviour.
 
 ## Quotes
 
@@ -80,6 +84,15 @@ still sets the volume; it is not a list selection.
 You can add your own apps with `add app "path" as name`, then change the
 browser and search choices with `app settings name`. Type `help` inside Shelly
 for more examples.
+
+On Windows I also include Task Manager, File Explorer, Settings, Control Panel,
+Notepad, Calculator, Paint, Command Prompt, PowerShell, Snipping Tool, Registry
+Editor and Device Manager. I open these through Windows, so it can show its
+usual UAC prompt when an app needs permission. I won't uninstall or remove
+these built-ins, and `close explorer` won't close the desktop or taskbar.
+When I close an app, I check that its process actually exited. If it stays
+running, I ask before forcing it; if Windows denies access, I ask before
+starting only the close command through the normal UAC prompt.
 
 ## Updating
 

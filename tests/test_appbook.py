@@ -19,6 +19,71 @@ def test_aliases_and_case(book):
     assert book.find("YT").name == "youtube"
 
 
+def test_app_lookup_ignores_case_spaces_hyphens_and_underscores(book):
+    assert book.find("TASK MANAGER").name == "task-manager"
+    assert book.find("taskmanager").name == "task-manager"
+    assert book.find("task-manager").name == "task-manager"
+    assert book.find("task_manager").name == "task-manager"
+
+
+def test_exact_app_spelling_wins_over_normalized_collision(tmp_path):
+    file = tmp_path / "apps.toml"
+    file.write_text(
+        '[task-manager]\ntype = "app"\n'
+        '[taskmanager]\ntype = "app"\n',
+        encoding="utf-8",
+    )
+    book = AppBook.load([file])
+
+    assert book.find("task-manager").name == "task-manager"
+    assert book.find_matches("task_manager") == [
+        book.find("task-manager"), book.find("taskmanager")
+    ]
+    assert book.find("task_manager") is None
+
+
+def test_exact_app_name_wins_over_an_exact_alias_collision(tmp_path):
+    file = tmp_path / "apps.toml"
+    file.write_text(
+        '[task-manager]\ntype = "app"\n'
+        '[other]\ntype = "app"\naliases = ["task-manager"]\n',
+        encoding="utf-8",
+    )
+    book = AppBook.load([file])
+
+    assert book.find("task-manager").name == "task-manager"
+
+
+def test_find_prefix_resolves_multiword_app_alias(book):
+    matches, consumed = book.find_prefix(["task", "manager", "search"])
+    assert [app.name for app in matches] == ["task-manager"]
+    assert consumed == 2
+
+
+def test_windows_system_apps_are_builtin_and_marked(book):
+    expected = {
+        "task-manager": ("taskmgr.exe", ("taskmgr",)),
+        "file-explorer": ("explorer.exe", ("explorer", "file manager", "files")),
+        "settings": ("ms-settings:", ("windows settings",)),
+        "control-panel": ("control.exe", ("control panel",)),
+        "notepad": ("notepad", ("editor",)),
+        "calculator": ("calc", ("calc",)),
+        "paint": ("mspaint.exe", ()),
+        "command-prompt": ("cmd.exe", ("cmd", "command prompt")),
+        "powershell": ("powershell.exe", ()),
+        "snipping-tool": ("SnippingTool.exe", ("snippingtool", "snip")),
+        "registry-editor": ("regedit.exe", ("regedit", "registry editor")),
+        "device-manager": ("devmgmt.msc", ("devmgmt", "device manager")),
+    }
+    for name, (launch, aliases) in expected.items():
+        app = book.find(name)
+        assert app.system
+        assert app.windows_only == (name not in {"notepad", "calculator"})
+        assert app.launch_name("windows") == launch
+        for alias in aliases:
+            assert book.find(alias) is app
+
+
 def test_desktop_app_names_differ_per_os(book):
     chrome = book.find("chrome")
     assert chrome.launch_name("windows") == "chrome"

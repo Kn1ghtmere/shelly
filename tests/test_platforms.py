@@ -1,12 +1,14 @@
 import json
 import subprocess
 import sys
+import ctypes
+from ctypes import wintypes
 from types import SimpleNamespace
 from pathlib import Path, PurePosixPath
 import pytest
 
 from shelly.platform import base, linux, mac, windows
-from shelly.platform.base import PlatformError
+from shelly.platform.base import CloseAppError, PlatformError
 
 
 class Runner:
@@ -55,6 +57,12 @@ def test_windows_volume_goes_to_zero_then_up(win):
 def test_windows_close_uses_taskkill(monkeypatch):
     run = Runner()
     monkeypatch.setattr(windows.subprocess, "run", run)
+    process_snapshots = iter([
+        [(1, "notepad.exe")], [],
+        [(2, "brave.exe")], [],
+        [(3, "CalculatorApp.exe")], [],
+    ])
+    monkeypatch.setattr(windows, "_process_entries", lambda: next(process_snapshots))
     system = windows.WindowsPlatform()
     system.close_app("notepad")
     system.close_app(r"C:\Program Files\Brave\brave.exe")
@@ -65,9 +73,234 @@ def test_windows_close_uses_taskkill(monkeypatch):
 
 
 def test_windows_close_when_not_running(monkeypatch):
-    monkeypatch.setattr(windows.subprocess, "run", Runner(lambda cmd: 128))
-    with pytest.raises(PlatformError, match="notepad.exe"):
+    monkeypatch.setattr(windows, "_process_entries", lambda: [])
+    monkeypatch.setattr(
+        windows.subprocess, "run",
+        lambda *_args, **_kwargs: pytest.fail("must not taskkill an absent process"),
+    )
+    with pytest.raises(CloseAppError, match="notepad.exe") as error:
         windows.WindowsPlatform().close_app("notepad")
+    assert error.value.reason == "not-running"
+
+
+def test_windows_close_does_not_call_an_unreadable_process_list_not_running(monkeypatch):
+    def unavailable():
+        raise OSError(5, "access denied")
+
+    monkeypatch.setattr(windows, "_process_entries", unavailable)
+
+    with pytest.raises(CloseAppError, match="couldn't check") as error:
+        windows.WindowsPlatform().close_app("Discord.exe")
+
+    assert error.value.reason == "unknown"
+
+
+def test_windows_close_distinguishes_access_denied_by_exit_code(monkeypatch):
+    monkeypatch.setattr(
+        windows, "_process_entries", lambda: [(21, "Discord.exe")]
+    )
+    monkeypatch.setattr(windows.subprocess, "run", Runner(lambda _cmd: 5))
+
+    with pytest.raises(CloseAppError) as error:
+        windows.WindowsPlatform().close_app("Discord.exe")
+
+    assert error.value.reason == "access-denied"
+    assert "don't see" not in str(error.value)
+
+
+def test_windows_close_reports_other_taskkill_failures_numerically(monkeypatch):
+    monkeypatch.setattr(
+        windows, "_process_entries", lambda: [(21, "Discord.exe")]
+    )
+    monkeypatch.setattr(windows.subprocess, "run", Runner(lambda _cmd: 87))
+
+    with pytest.raises(CloseAppError, match="exit code 87") as error:
+        windows.WindowsPlatform().close_app("Discord.exe")
+
+    assert error.value.reason == "failed"
+
+
+def test_windows_close_reports_success_only_after_process_exits(monkeypatch):
+    snapshots = iter([[(21, "Discord.exe")], [(21, "Discord.exe")]])
+    monkeypatch.setattr(windows, "_process_entries", lambda: next(snapshots))
+    monkeypatch.setattr(windows.subprocess, "run", Runner())
+
+    with pytest.raises(CloseAppError, match="still running") as error:
+        windows.WindowsPlatform().close_app("Discord.exe")
+
+    assert error.value.reason == "still-running"
+
+
+def test_windows_force_close_uses_taskkill_force_and_verifies_exit(monkeypatch):
+    snapshots = iter([[(21, "Discord.exe")], []])
+    monkeypatch.setattr(windows, "_process_entries", lambda: next(snapshots))
+    run = Runner()
+    monkeypatch.setattr(windows.subprocess, "run", run)
+
+    windows.WindowsPlatform().close_app_with_options("Discord.exe", force=True)
+
+    assert run.calls == [["taskkill", "/F", "/T", "/IM", "Discord.exe"]]
+
+
+def test_windows_force_close_waits_for_delayed_process_exit(monkeypatch):
+    snapshots = iter([
+        [(21, "Discord.exe")],
+        [(21, "Discord.exe")],
+        [(21, "Discord.exe")],
+        [(21, "Discord.exe")],
+        [],
+    ])
+    monkeypatch.setattr(windows, "_process_entries", lambda: next(snapshots))
+    run = Runner()
+    monkeypatch.setattr(windows.subprocess, "run", run)
+    clock = [0.0]
+    sleeps = []
+    monkeypatch.setattr(windows.time, "monotonic", lambda: clock[0])
+
+    def sleep(seconds):
+        sleeps.append(seconds)
+        clock[0] += seconds
+
+    monkeypatch.setattr(windows.time, "sleep", sleep)
+
+    windows.WindowsPlatform().close_app_with_options("Discord.exe", force=True)
+
+    assert run.calls == [["taskkill", "/F", "/T", "/IM", "Discord.exe"]]
+    assert sleeps == [0.2, 0.2, 0.2]
+
+
+def test_windows_force_close_fails_clearly_after_timeout(monkeypatch):
+    monkeypatch.setattr(
+        windows, "_process_entries", lambda: [(21, "Discord.exe")]
+    )
+    monkeypatch.setattr(windows.subprocess, "run", Runner())
+    clock = [0.0]
+    sleeps = []
+    monkeypatch.setattr(windows.time, "monotonic", lambda: clock[0])
+
+    def sleep(seconds):
+        sleeps.append(seconds)
+        clock[0] += seconds
+
+    monkeypatch.setattr(windows.time, "sleep", sleep)
+
+    with pytest.raises(CloseAppError, match="still running.*restarted") as error:
+        windows.WindowsPlatform().close_app_with_options("Discord.exe", force=True)
+
+    assert error.value.reason == "still-running"
+    assert len(sleeps) == 25
+
+
+def test_windows_elevated_close_runs_only_the_confirmed_taskkill(monkeypatch):
+    snapshots = iter([[(21, "Discord.exe")], []])
+    monkeypatch.setattr(windows, "_process_entries", lambda: next(snapshots))
+    calls = []
+    monkeypatch.setattr(
+        windows, "_run_elevated_taskkill",
+        lambda image, force: calls.append((image, force)) or 0,
+    )
+    monkeypatch.setattr(
+        windows.subprocess, "run",
+        lambda *_args, **_kwargs: pytest.fail("elevated taskkill must use ShellExecute"),
+    )
+
+    windows.WindowsPlatform().close_app_with_options(
+        "Discord.exe", elevated=True, force=True
+    )
+
+    assert calls == [("Discord.exe", True)]
+
+
+def test_elevated_taskkill_uses_the_windows_runas_prompt(monkeypatch):
+    captured = {}
+
+    class Api:
+        def __init__(self, function):
+            self.function = function
+
+        def __call__(self, *args):
+            return self.function(*args)
+
+    class Shell32:
+        def __init__(self):
+            self.ShellExecuteExW = Api(self._shell_execute)
+
+        @staticmethod
+        def _shell_execute(pointer):
+            info = pointer._obj
+            captured["verb"] = info.lpVerb
+            captured["file"] = info.lpFile
+            captured["parameters"] = info.lpParameters
+            info.hProcess = 321
+            return True
+
+    class Kernel32:
+        def __init__(self):
+            self.WaitForSingleObject = Api(self._wait)
+            self.GetExitCodeProcess = Api(self._get_exit_code)
+            self.CloseHandle = Api(self._close_handle)
+
+        @staticmethod
+        def _wait(handle, timeout):
+            captured["wait"] = (handle, timeout)
+            return 0
+
+        @staticmethod
+        def _get_exit_code(_handle, pointer):
+            ctypes.cast(pointer, ctypes.POINTER(wintypes.DWORD)).contents.value = 0
+            return True
+
+        @staticmethod
+        def _close_handle(handle):
+            captured["closed_handle"] = handle
+            return True
+
+    monkeypatch.setattr(
+        ctypes, "WinDLL",
+        lambda library, **_kwargs: Shell32() if library == "shell32" else Kernel32(),
+        raising=False,
+    )
+
+    result = windows._run_elevated_taskkill("Discord.exe", force=True)
+
+    assert result == 0
+    assert captured["verb"] == "runas"
+    assert captured["file"].lower().endswith(r"\system32\taskkill.exe")
+    assert captured["parameters"] == '/F /T /IM Discord.exe'
+    assert captured["wait"][1] == 0xFFFFFFFF
+
+
+def test_elevated_taskkill_maps_uac_cancellation(monkeypatch):
+    class Api:
+        argtypes = None
+        restype = None
+
+        @staticmethod
+        def __call__(_pointer):
+            return False
+
+    class Shell32:
+        ShellExecuteExW = Api()
+
+    monkeypatch.setattr(
+        ctypes, "WinDLL", lambda *_args, **_kwargs: Shell32(), raising=False
+    )
+    monkeypatch.setattr(ctypes, "get_last_error", lambda: 1223, raising=False)
+
+    with pytest.raises(CloseAppError, match="Cancelled") as error:
+        windows._run_elevated_taskkill("Discord.exe", force=False)
+
+    assert error.value.reason == "cancelled"
+
+
+def test_windows_close_explorer_will_not_kill_the_desktop(monkeypatch):
+    monkeypatch.setattr(
+        windows.subprocess, "run",
+        lambda *_args, **_kwargs: pytest.fail("explorer must never be killed"),
+    )
+
+    with pytest.raises(PlatformError, match="desktop and taskbar"):
+        windows.WindowsPlatform().close_app("explorer", "explorer.exe")
 
 
 def test_windows_console_app_launch_is_detached(monkeypatch, no_window_focus):
@@ -100,6 +333,207 @@ def test_windows_app_uses_shell_when_not_on_path(monkeypatch, no_window_focus):
     windows.WindowsPlatform().open_app("calculator")
 
     assert opened == ["calculator"]
+
+
+def test_windows_resolves_discord_shortcut_launcher_process(monkeypatch, tmp_path):
+    shortcut = tmp_path / "Discord.lnk"
+    shortcut.touch()
+    monkeypatch.setattr(
+        windows, "_shortcut_details",
+        lambda _path: (
+            r"C:\Users\Dani\AppData\Local\Discord\Update.exe",
+            '--processStart "Discord.exe"',
+        ),
+    )
+
+    assert windows._shortcut_process_name(str(shortcut)) == "Discord.exe"
+
+
+def test_windows_reads_shortcut_details_without_launching_them(monkeypatch, tmp_path):
+    shortcut = tmp_path / "Discord.lnk"
+    shortcut.touch()
+    output = json.dumps({
+        "target": r"C:\Apps\Update.exe",
+        "arguments": "--processStart Discord.exe",
+    })
+    calls = []
+
+    def run(command, **kwargs):
+        calls.append((command, kwargs))
+        return subprocess.CompletedProcess(command, 0, output, "")
+
+    monkeypatch.setattr(windows.subprocess, "run", run)
+
+    details = windows._shortcut_details(str(shortcut))
+
+    assert details == (r"C:\Apps\Update.exe", "--processStart Discord.exe")
+    assert calls[0][0][:3] == ["powershell", "-NoProfile", "-NonInteractive"]
+    assert calls[0][1]["env"]["SHELLY_SHORTCUT"] == str(shortcut)
+
+
+def test_windows_never_guesses_generic_update_exe_from_shortcut(monkeypatch, tmp_path):
+    shortcut = tmp_path / "Discord.lnk"
+    shortcut.touch()
+    monkeypatch.setattr(
+        windows, "_shortcut_details",
+        lambda _path: (r"C:\Apps\Update.exe", ""),
+    )
+
+    with pytest.raises(CloseAppError, match="generic Update.exe") as error:
+        windows._close_process_name(str(shortcut), None)
+    assert error.value.reason == "process-unknown"
+
+
+def test_windows_shortcut_open_focuses_the_real_app_process(monkeypatch, tmp_path):
+    shortcut = tmp_path / "Discord.lnk"
+    shortcut.touch()
+    opened, focused = [], []
+    monkeypatch.setattr(
+        windows, "_shortcut_details",
+        lambda _path: (r"C:\Apps\Update.exe", "--processStart Discord.exe"),
+    )
+    monkeypatch.setattr(windows, "_safe_window_snapshot", lambda: {1: 2})
+    monkeypatch.setattr(
+        windows, "_focus_process_name",
+        lambda name, before: focused.append((name, before)),
+    )
+    monkeypatch.setattr(
+        windows.os, "startfile", opened.append, raising=False
+    )
+
+    windows.WindowsPlatform().open_app(str(shortcut))
+
+    assert opened == [str(shortcut)]
+    assert focused == [("Discord.exe", {1: 2})]
+
+
+def test_windows_retries_elevation_launch_through_shell_and_focuses(monkeypatch):
+    executable = r"C:\Windows\System32\taskmgr.exe"
+    opened, focused = [], []
+
+    def requires_elevation(*_args, **_kwargs):
+        error = OSError(740, "The requested operation requires elevation")
+        error.winerror = 740
+        raise error
+
+    monkeypatch.setattr(windows.shutil, "which", lambda _name: executable)
+    monkeypatch.setattr(windows.subprocess, "Popen", requires_elevation)
+    monkeypatch.setattr(
+        windows.os, "startfile", lambda path: opened.append(path), raising=False
+    )
+    monkeypatch.setattr(windows, "_safe_window_snapshot", lambda: {1: 2})
+    monkeypatch.setattr(
+        windows, "_focus_opened", lambda path, before: focused.append((path, before))
+    )
+
+    windows.WindowsPlatform().open_app("taskmgr.exe")
+
+    assert opened == [executable]
+    assert focused == [(executable, {1: 2})]
+
+
+def test_windows_elevation_prompt_cancellation_is_plain(monkeypatch):
+    def requires_elevation(*_args, **_kwargs):
+        error = OSError(740, "requires elevation")
+        error.winerror = 740
+        raise error
+
+    def cancelled(_path):
+        error = OSError(1223, "The operation was canceled by the user")
+        error.winerror = 1223
+        raise error
+
+    monkeypatch.setattr(windows.shutil, "which", lambda _name: "taskmgr.exe")
+    monkeypatch.setattr(windows.subprocess, "Popen", requires_elevation)
+    monkeypatch.setattr(windows.os, "startfile", cancelled, raising=False)
+
+    with pytest.raises(PlatformError, match="^Cancelled\\.$"):
+        windows.WindowsPlatform().open_app("taskmgr")
+
+
+def test_windows_other_launch_error_is_readable(monkeypatch):
+    def denied(*_args, **_kwargs):
+        raise OSError(5, "Access is denied")
+
+    monkeypatch.setattr(windows.shutil, "which", lambda _name: "taskmgr.exe")
+    monkeypatch.setattr(windows.subprocess, "Popen", denied)
+
+    with pytest.raises(PlatformError, match="I couldn't start 'taskmgr'.*Access is denied"):
+        windows.WindowsPlatform().open_app("taskmgr")
+
+
+def test_windows_browser_elevation_retry_keeps_focus_best_effort(monkeypatch):
+    executable = r"C:\Apps\Browser\browser.exe"
+    opened, focused = [], []
+
+    def requires_elevation(*_args, **_kwargs):
+        error = OSError(740, "requires elevation")
+        error.winerror = 740
+        raise error
+
+    monkeypatch.setattr(windows, "_find_exe", lambda _app: executable)
+    monkeypatch.setattr(windows.subprocess, "Popen", requires_elevation)
+    monkeypatch.setattr(
+        windows.os, "startfile",
+        lambda path, arguments=None: opened.append((path, arguments)),
+        raising=False,
+    )
+    monkeypatch.setattr(windows, "_safe_window_snapshot", lambda: {})
+    monkeypatch.setattr(
+        windows, "_focus_opened", lambda path, before: focused.append((path, before))
+    )
+
+    windows.WindowsPlatform().open_url_in("browser", "https://example.com")
+
+    assert opened == [(executable, "https://example.com")]
+    assert focused == [(executable, {})]
+
+
+def test_windows_shell_launches_uri_and_msc_targets(monkeypatch, no_window_focus):
+    opened = []
+    monkeypatch.setattr(windows.shutil, "which", lambda _name: None)
+    monkeypatch.setattr(windows, "_find_exe", lambda _name: None)
+    monkeypatch.setattr(windows.os, "startfile", opened.append, raising=False)
+
+    system = windows.WindowsPlatform()
+    system.open_app("ms-settings:")
+    system.open_app("devmgmt.msc")
+
+    assert opened == ["ms-settings:", "devmgmt.msc"]
+
+
+def test_windows_msc_focus_uses_the_mmc_window_process(monkeypatch):
+    mmc = r"C:\Windows\System32\mmc.exe"
+    focused = []
+    monkeypatch.setattr(
+        windows, "_find_exe", lambda name: mmc if name == "mmc.exe" else None
+    )
+    monkeypatch.setattr(windows, "_safe_window_snapshot", lambda: {1: 2})
+    monkeypatch.setattr(
+        windows, "_focus_opened", lambda path, before: focused.append((path, before))
+    )
+    monkeypatch.setattr(windows.os, "startfile", lambda _path: None, raising=False)
+
+    windows.WindowsPlatform().open_app("devmgmt.msc")
+
+    assert focused == [(mmc, {1: 2})]
+
+
+def test_windows_console_system_apps_use_shell(monkeypatch, no_window_focus):
+    opened = []
+    monkeypatch.setattr(
+        windows.shutil, "which",
+        lambda name: r"C:\Windows\System32\cmd.exe" if name == "cmd.exe" else None,
+    )
+    monkeypatch.setattr(windows.os, "startfile", opened.append, raising=False)
+    monkeypatch.setattr(
+        windows.subprocess, "Popen",
+        lambda *_args, **_kwargs: pytest.fail("console apps should use the shell"),
+    )
+
+    windows.WindowsPlatform().open_app("cmd.exe")
+
+    assert opened == [r"C:\Windows\System32\cmd.exe"]
 
 
 def test_windows_open_url_in_focuses_matching_browser(monkeypatch):

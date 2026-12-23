@@ -1,4 +1,7 @@
+import pytest
+
 from shelly.core.engine import run_line
+from shelly.core import appbook
 
 
 def test_open_web_app_opens_home(fake):
@@ -56,6 +59,43 @@ def test_open_multiple_apps_without_repeating_open(fake):
 
     assert result.ok
     assert fake.apps == ["brave", "chrome"]
+
+
+@pytest.mark.parametrize("name", ["task-manager", "taskmanager", "task_manager", "task manager"])
+def test_open_windows_task_manager_aliases(fake, name):
+    fake.key = "windows"
+
+    result = run_line(f"open {name}")
+
+    assert result.ok
+    assert fake.apps == ["taskmgr.exe"]
+
+
+def test_open_asks_when_app_names_collide(fake, tmp_path):
+    file = tmp_path / "apps.toml"
+    file.write_text(
+        '[task-manager]\ntype = "app"\nwindows = "first.exe"\n'
+        '[taskmanager]\ntype = "app"\nwindows = "second.exe"\n',
+        encoding="utf-8",
+    )
+    appbook.set_book(appbook.AppBook.load([file]))
+    fake.key = "windows"
+
+    result = run_line("open task_manager")
+
+    assert result.ask is not None
+    assert "Which app" in result.ask.prompt
+    assert result.ask.reply("2").ok
+    assert fake.apps == ["second.exe"]
+
+
+def test_open_chains_with_a_multiword_system_app(fake):
+    fake.key = "windows"
+
+    result = run_line("open task manager and file manager")
+
+    assert result.ok
+    assert fake.apps == ["taskmgr.exe", "explorer.exe"]
 
 
 def test_desktop_app_without_actions_rejects_extra_words(fake):

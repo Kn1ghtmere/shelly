@@ -26,26 +26,61 @@ def delete(intent: Intent) -> Result:
         and not (intent.args[0].isascii() and intent.args[0].isdigit())
     ):
         try:
-            app = appbook.get_book().find(intent.args[0])
+            apps = [
+                app for app in appbook.get_book().find_matches(intent.args[0])
+                if app.kind == "app"
+            ]
         except appbook.AppConfigError as error:
             return Result.fail(str(error))
-        if app is not None and app.kind == "app":
-            from .apps import _ask_uninstall
+        if apps:
+            from .apps import _ask_uninstall, _choose_app
 
             found = paths.locate(intent.args[0])
             if isinstance(found, Path):
+                if len(apps) == 1 and apps[0].system:
+                    return _delete_items(intent)
+                if len(apps) > 1:
+                    choices = [
+                        Choice(
+                            str(index),
+                            frozenset({str(index), app.name.casefold(),
+                                       app.name.replace("-", " ").replace("_", " ").casefold()}),
+                            lambda app=app: _ask_uninstall(app),
+                        )
+                        for index, app in enumerate(apps, start=1)
+                    ]
+                    choices.append(Choice(
+                        "file or folder",
+                        frozenset({
+                            str(len(apps) + 1), "file", "folder", "file or folder"
+                        }),
+                        lambda: _delete_items(intent),
+                    ))
+                    app_lines = [
+                        f"  {index}. {app.name.replace('-', ' ').replace('_', ' ')}"
+                        for index, app in enumerate(apps, start=1)
+                    ]
+                    return Result.asking(Ask(
+                        f"I found apps and a file or folder named '{found.name}'. "
+                        "Which one do you mean?\n"
+                        + "\n".join([*app_lines, f"  {len(apps) + 1}. file or folder"]),
+                        choices,
+                        hint_text=" / ".join(choice.label for choice in choices),
+                    ))
                 return Result.asking(Ask(
-                    f"I found both the app '{app.name}' and a file or folder named "
+                    f"I found both the app '{apps[0].name}' and a file or folder named "
                     f"'{found.name}'. Which one do you mean?",
                     [
                         Choice("app", frozenset({"app", "program", "uninstall"}),
-                               lambda: _ask_uninstall(app)),
+                               lambda: _ask_uninstall(apps[0])),
                         Choice("file or folder", frozenset({"file", "folder", "file or folder"}),
                                lambda: _delete_items(intent)),
                     ],
                     hint_text="app / file or folder",
                 ))
-            return _ask_uninstall(app)
+            if len(apps) > 1:
+                return _choose_app(apps, intent.args[0], _ask_uninstall)
+            return _ask_uninstall(apps[0])
     return _delete_items(intent)
 
 

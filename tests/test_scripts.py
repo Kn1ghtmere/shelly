@@ -6,6 +6,7 @@ from shelly.core.errors import ParseError
 from shelly.commands.scripts import run_script_file
 from shelly.core.nodes import Block, Line
 from shelly.core.parser import parse_script
+from shelly.platform.base import CloseAppError
 from shelly.ui import terminal
 
 
@@ -284,6 +285,29 @@ def test_script_uninstall_confirmation_waits_for_an_answer(fake, tmp_path, monke
     declined = answer(result.ask, "no")
     assert not declined.ok
     assert fake.uninstalled == []
+
+
+def test_noninteractive_script_never_confirms_elevated_close(fake, tmp_path, monkeypatch):
+    fake.key = "windows"
+    script = tmp_path / "close.shy"
+    script.write_text("close brave\n", encoding="utf-8")
+    calls = []
+
+    def denied(_name, _process=None):
+        raise CloseAppError("access-denied", "Windows denied permission.")
+
+    monkeypatch.setattr(fake, "close_app", denied)
+    monkeypatch.setattr(
+        fake, "close_app_with_options",
+        lambda *_args, **_kwargs: calls.append("elevated"),
+    )
+
+    result = run_script_file(str(script), interactive=False)
+
+    assert not result.ok
+    assert f"{script}:1:" in result.message
+    assert "confirmation needed" in result.message
+    assert calls == []
 
 
 def test_noninteractive_script_does_not_act_on_confirmation(work, fake, tmp_path):
