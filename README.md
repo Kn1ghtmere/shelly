@@ -20,6 +20,25 @@ Shelly needs Python 3.11 or newer. Install it from this project with:
     python -m pip install "git+https://github.com/Kn1ghtmere/shelly.git"
     shelly
 
+### pipx
+
+You can also install Shelly in its own Python environment with pipx. On Fedora,
+I install pipx and Git with:
+
+    sudo dnf install pipx git
+
+On Ubuntu or Debian, I use:
+
+    sudo apt install pipx git
+
+On other systems, I follow the
+[pipx installation steps](https://pipx.pypa.io/stable/installation/) and make
+sure Git is installed. Then I run:
+
+    pipx ensurepath
+    pipx install "git+https://github.com/Kn1ghtmere/shelly.git"
+    shelly
+
 To run a local checkout instead:
 
     python -m shelly
@@ -52,3 +71,18 @@ still sets the volume; it is not a list selection.
 You can add your own apps with `add app "path" as name`, then change the
 browser and search choices with `app settings name`. Type `help` inside Shelly
 for more examples.
+
+## Scripts
+
+I can run a `.shy` file one command at a time:
+
+    # chores.shy
+    list
+    find report in documents
+
+Run it in Shelly with `run chores.shy`, or from your terminal with
+`shelly chores.shy`. Add `--dry-run` to see the non-comment lines without
+running them. Scripts stop at the first error. If a command needs confirmation,
+Shelly shows the file, line and question, then waits for my answer. Yes does the
+action and continues; no stops the script. Without interactive input, Shelly
+stops at the confirmation without acting.

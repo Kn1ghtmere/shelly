@@ -7,7 +7,123 @@ from .aliases import ALIASES
 from .errors import ParseError
 from .intent import Intent
 from .parser import parse_chain, parse_line
-from .result import ANSWER_WORDS, CLEAR_ANSWERS, Ask, Result, clean_answer
+from .result import ANSWER_WORDS, CLEAR_ANSWERS, Ask, Choice, Result, clean_answer
+
+
+class _ScriptRun:
+    def __init__(
+        self, text: str, source: str, *, dry_run: bool, interactive: bool
+    ) -> None:
+        self.source = source
+        self.dry_run = dry_run
+        self.interactive = interactive
+        self.lines = [
+            (number, raw.strip())
+            for number, raw in enumerate(text.splitlines(), start=1)
+            if raw.strip() and not raw.strip().startswith("#")
+        ]
+        self.index = 0
+        self.output: list[str] = []
+
+    def run(self) -> Result:
+        return self._next_line()
+
+    def _next_line(self) -> Result:
+        while self.index < len(self.lines):
+            line_number, line = self.lines[self.index]
+            self.index += 1
+            try:
+                chain = parse_chain(line)
+            except ParseError as error:
+                return self._fail(line_number, str(error))
+
+            if self.dry_run:
+                self.output.append(f"{self.source}:{line_number}: would run {line}")
+                continue
+
+            commands = [intent for stage in chain.stages for intent in stage]
+            return self._run_commands(commands, 0, line_number)
+        return Result.success("\n".join(self.output))
+
+    def _run_commands(
+        self, commands: list[Intent], index: int, line_number: int
+    ) -> Result:
+        while index < len(commands):
+            result = _execute(commands[index])
+            if result.ask is not None:
+                if not self.interactive:
+                    return self._fail(
+                        line_number, "confirmation needed; scripts don't confirm actions."
+                    )
+                return Result.asking(self._located_ask(
+                    result.ask,
+                    line_number,
+                    lambda answer: self._resume(answer, commands, index + 1, line_number),
+                ))
+            if not result.ok:
+                return self._fail(line_number, result.message)
+            if result.message:
+                self.output.append(result.message)
+            if result.should_exit:
+                return Result.success("\n".join(self.output))
+            index += 1
+        return self._next_line()
+
+    def _resume(
+        self,
+        result: Result | None,
+        commands: list[Intent],
+        next_index: int,
+        line_number: int,
+    ) -> Result | None:
+        if result is None:
+            return None
+        if result.ask is not None:
+            return Result.asking(self._located_ask(
+                result.ask,
+                line_number,
+                lambda answer: self._resume(answer, commands, next_index, line_number),
+            ))
+        if not result.ok:
+            return self._fail(line_number, result.message)
+        if result.message:
+            self.output.append(result.message)
+        if result.should_exit:
+            return Result.success("\n".join(self.output))
+        return self._run_commands(commands, next_index, line_number)
+
+    def _located_ask(
+        self, ask: Ask, line_number: int, resume: Callable[[Result | None], Result | None]
+    ) -> Ask:
+        choices = [
+            Choice(choice.label, choice.words, lambda choice=choice: resume(choice.run()))
+            for choice in ask.choices
+        ]
+        read = None
+        if ask.read is not None:
+            read = lambda text: resume(ask.read(text))
+        return Ask(
+            f"{self.source}:{line_number}: {ask.prompt}",
+            choices,
+            read,
+            ask.hint_text,
+        )
+
+    def _fail(self, line_number: int, reason: str) -> Result:
+        return Result.fail(f"{self.source}:{line_number}: {reason}")
+
+
+def run_script_text(
+    text: str,
+    source: str,
+    *,
+    dry_run: bool = False,
+    interactive: bool = False,
+) -> Result:
+    """Run script lines, pausing for user input on confirmations when interactive."""
+    return _ScriptRun(
+        text, source, dry_run=dry_run, interactive=interactive
+    ).run()
 
 
 def run_line(line: str) -> Result | None:

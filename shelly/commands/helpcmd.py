@@ -74,6 +74,13 @@ TOPICS: dict[str, list[str]] = {
         "  uninstall brave        delete brave",
         "On Windows I use the app's registered uninstaller. Other systems may not support this yet.",
     ],
+    "scripts": [
+        "Run simple .shy files one line at a time. Blank lines and lines starting with # are skipped.",
+        "  run chores.shy        run chores.shy --dry-run",
+        "  shelly chores.shy    (run a script from your terminal)",
+        "Confirmations show the file and line, then wait for your answer. Yes continues; no stops.",
+        "Without interactive input, confirmations stop the script without acting.",
+    ],
     "detect": [
         "Find installed apps and save their names and executable paths.",
         "  detect apps        (safe to run again; already-known apps are skipped)",
@@ -110,6 +117,7 @@ TOPICS: dict[str, list[str]] = {
 
 ALIASES = {
     "cd": "go", "goto": "go", "back": "go", "where": "go", "up": "go",
+    "run": "scripts",
     "ls": "list", "more": "list", "all": "list",
     "search": "find",
     "settings": "app", "config": "app",
@@ -130,6 +138,7 @@ OVERVIEW = """Here's what I can do. Type  help <topic>  for examples.
   delete    trash files / uninstall apps     open      apps, websites, files
   add       teach me an app        app       change app settings
   detect    find installed apps    close     close a program
+  scripts   run simple .shy files
   music     play, pause, volume    and       several commands in one line
   quotes    when to use "quotes"   in        'tools in assets in D:'
 

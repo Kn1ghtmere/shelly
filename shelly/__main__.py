@@ -1,3 +1,3 @@
 from .ui.terminal import main
 
-main()
+raise SystemExit(main())

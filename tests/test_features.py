@@ -297,6 +297,32 @@ def test_uninstall_rejects_websites_and_unknown_apps(fake):
     assert not run_line("uninstall not-an-app").ok
 
 
+@pytest.mark.parametrize("platform_key", ["linux", "mac"])
+def test_uninstall_is_reported_unsupported_before_confirmation(fake, platform_key):
+    fake.key = platform_key
+    fake.supports_uninstall = False
+
+    for line in ("uninstall brave", "delete brave"):
+        result = run_line(line)
+        assert not result.ok
+        assert result.ask is None
+        assert platform_key in result.message.casefold()
+    assert fake.uninstalled == []
+
+
+@pytest.mark.parametrize("platform_key", ["linux", "mac"])
+def test_delete_file_still_asks_on_platform_without_uninstall(fake, work, platform_key):
+    fake.key = platform_key
+    fake.supports_uninstall = False
+    (work / "notes.txt").write_text("keep")
+
+    result = run_line("delete notes.txt")
+
+    assert result.ask is not None
+    assert "Move 'notes.txt' to the trash?" == result.ask.prompt
+    assert (work / "notes.txt").read_text() == "keep"
+
+
 def test_yes_moves_it_to_the_trash(work, fake):
     (work / "a.txt").write_text("x")
     result = answer(run_line("delete a.txt").ask, "yes")

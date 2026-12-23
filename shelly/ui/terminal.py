@@ -1,10 +1,30 @@
+import sys
+
 from .. import commands  # noqa: F401  (registers commands)
 from ..core.engine import answer, run_chain
 from ..core.result import Ask, Result
 from . import completion
 
 
-def main() -> None:
+def main(argv: list[str] | None = None) -> int:
+    arguments = sys.argv[1:] if argv is None else argv
+    if arguments:
+        from ..commands.scripts import run_script_file
+
+        dry_run = len(arguments) == 2 and arguments[1] == "--dry-run"
+        if len(arguments) not in (1, 2) or (len(arguments) == 2 and not dry_run):
+            print("Usage: shelly [file.shy [--dry-run]]")
+            return 2
+        interactive = sys.stdin.isatty()
+        result = run_script_file(
+            arguments[0], dry_run=dry_run, interactive=interactive
+        )
+        while result.ask is not None and interactive:
+            result = ask_person(result.ask)
+        if result.message:
+            print(result.message)
+        return 0 if result.ok else 1
+
     completion.setup()
     print("Shelly here. Try 'hello', 'help' or 'bye'.")
     while True:
@@ -17,6 +37,7 @@ def main() -> None:
             continue
         if any(result.should_exit for result in run_chain(line, settle)):
             break
+    return 0
 
 
 def settle(result: Result) -> Result:

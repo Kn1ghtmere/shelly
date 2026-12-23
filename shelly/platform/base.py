@@ -21,6 +21,7 @@ class Platform:
     """
 
     key = "linux"  # used to pick the right app name from apps.toml
+    supports_uninstall = False
 
     def open_url(self, url: str) -> None:
         if not webbrowser.open(url):

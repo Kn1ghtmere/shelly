@@ -21,6 +21,7 @@ _VK_VOLUME_UP = 0xAF
 
 class WindowsPlatform(Platform):
     key = "windows"
+    supports_uninstall = True
 
     def detect_apps(self) -> list[InstalledApp]:
         apps: dict[str, InstalledApp] = {}

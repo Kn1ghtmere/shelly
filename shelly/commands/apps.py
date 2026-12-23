@@ -531,6 +531,10 @@ def _save_app_settings(name: str, *, browser: bool, search_url: str | None) -> R
 def _ask_uninstall(app: appbook.App) -> Result:
     if app.kind != "app":
         return Result.fail(f"{app.name} is a website, not an installed app.")
+    system = plat.current()
+    if not system.supports_uninstall:
+        platform_name = {"linux": "Linux", "mac": "macOS"}.get(system.key, system.key)
+        return Result.fail(f"App uninstall isn't supported on {platform_name}.")
 
     def run() -> Result:
         system = plat.current()

@@ -12,6 +12,7 @@ class FakePlatform(plat.Platform):
     """Records what Shelly asked the OS to do, without doing it."""
 
     key = "windows"
+    supports_uninstall = True
 
     def __init__(self):
         self.urls, self.apps, self.paths = [], [], []
