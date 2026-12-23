@@ -4,6 +4,11 @@ from dataclasses import dataclass
 from pathlib import Path
 
 _history: list[Path] = []
+_variables: dict[str, str] = {}
+
+
+def variables() -> dict[str, str]:
+    return _variables
 
 
 def remember(place: Path) -> None:
@@ -81,6 +86,7 @@ def take_page(size: int) -> tuple[list[str], int]:
 def clear() -> None:
     global _clipboard
     _history.clear()
+    _variables.clear()
     _clipboard = None
     _pager.clear()
     _selection.clear()

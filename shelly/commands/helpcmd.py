@@ -81,6 +81,16 @@ TOPICS: dict[str, list[str]] = {
         "Confirmations show the file and line, then wait for your answer. Yes continues; no stops.",
         "Without interactive input, confirmations stop the script without acting.",
     ],
+    "set": [
+        "Save a value under a name for this Shelly session or script. Script values stay in that script.",
+        '  set name to "Dani"        say Hello, {name}',
+        "Use {{ for a literal opening brace. Unknown variable names are errors.",
+    ],
+    "wait": [
+        "Pause for a number of seconds. Ctrl+C cancels the wait.",
+        "  wait 5",
+        "Scripts in --dry-run mode show waits without pausing.",
+    ],
     "detect": [
         "Find installed apps and save their names and executable paths.",
         "  detect apps        (safe to run again; already-known apps are skipped)",
@@ -139,6 +149,8 @@ OVERVIEW = """Here's what I can do. Type  help <topic>  for examples.
   add       teach me an app        app       change app settings
   detect    find installed apps    close     close a program
   scripts   run simple .shy files
+  set       save and use named values
+  wait      pause for some seconds
   music     play, pause, volume    and       several commands in one line
   quotes    when to use "quotes"   in        'tools in assets in D:'
 

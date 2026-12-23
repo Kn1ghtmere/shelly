@@ -1,4 +1,5 @@
 from dataclasses import dataclass
+from collections.abc import Mapping
 
 from . import registry
 from .aliases import ALIASES, LEADING_POLITE, OPTION_KEYWORDS, TRAILING_POLITE
@@ -26,11 +27,12 @@ def parse_line(
     aliases: dict[str, str] = ALIASES,
     option_keywords: set[str] = OPTION_KEYWORDS,
     line_number: int | None = None,
+    variables: Mapping[str, str] | None = None,
 ) -> Intent:
     """Turn one command's text into an Intent."""
     try:
         return parse_tokens(
-            tokenize(line), line.strip(),
+            expand_tokens(tokenize(line), variables), line.strip(),
             aliases=aliases, option_keywords=option_keywords, line_number=line_number,
         )
     except ParseError as error:
@@ -85,10 +87,11 @@ def parse_chain(
     aliases: dict[str, str] = ALIASES,
     option_keywords: set[str] = OPTION_KEYWORDS,
     is_command=None,
+    variables: Mapping[str, str] | None = None,
 ) -> Chain:
     """Split a line at 'and then' (always) and at 'and' (only when a real
     command follows, so 'copy a and b' and 'play rock and roll' stay whole)."""
-    tokens = tokenize(line)
+    tokens = expand_tokens(tokenize(line), variables)
     if not tokens:
         return Chain([])
     check = is_command or (lambda rest: _is_known_command(rest, aliases))
@@ -102,6 +105,40 @@ def parse_chain(
         else:
             stages.append([intent])
     return Chain(stages)
+
+
+def expand_tokens(
+    tokens: list[Token], variables: Mapping[str, str] | None
+) -> list[Token]:
+    if variables is None:
+        return tokens
+    expanded: list[Token] = []
+    for token in tokens:
+        text: list[str] = []
+        substituted = False
+        index = 0
+        while index < len(token.text):
+            if token.text.startswith("{{", index):
+                text.append("{")
+                index += 2
+                continue
+            if token.text[index] == "{":
+                end = token.text.find("}", index + 1)
+                if end != -1:
+                    name = token.text[index + 1:end]
+                    if name.isidentifier():
+                        if name not in variables:
+                            raise ParseError(f"Unknown variable '{name}'.")
+                        text.append(variables[name])
+                        substituted = True
+                        index = end + 1
+                        continue
+            text.append(token.text[index])
+            index += 1
+        expanded.append(
+            Token("".join(text), token.quoted or substituted, token.start, token.end)
+        )
+    return expanded
 
 
 def parse_script(text: str) -> list[Node]:

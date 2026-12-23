@@ -1,10 +1,12 @@
 import sys
 from pathlib import Path
 
-from ..core.engine import run_script_text
+from ..core.engine import current_script_stack, current_variables, run_script_text
 from ..core.intent import Intent
 from ..core.registry import command
 from ..core.result import Result
+
+_RECURSION_ERROR = "script-recursion"
 
 
 def run_script_file(
@@ -13,12 +15,21 @@ def run_script_file(
     path = Path(path_text).expanduser()
     if path.suffix.lower() != ".shy":
         return Result.fail("Script files must use the .shy extension.")
+    resolved = path.resolve()
+    stack = current_script_stack()
+    if resolved in stack:
+        return Result.fail("A script can't run itself.", data=_RECURSION_ERROR)
     try:
-        text = path.read_text(encoding="utf-8")
+        text = path.read_text(encoding="utf-8-sig")
     except (OSError, UnicodeError) as error:
         return Result.fail(f"{path_text}: couldn't read script: {error}")
     return run_script_text(
-        text, path_text, dry_run=dry_run, interactive=interactive
+        text,
+        path_text,
+        dry_run=dry_run,
+        interactive=interactive,
+        script_stack=(*stack, resolved),
+        script_variables=dict(current_variables()),
     )
 
 

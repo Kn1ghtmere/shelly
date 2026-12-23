@@ -1,6 +1,8 @@
 import difflib
 from collections.abc import Callable
+from contextvars import ContextVar
 from concurrent.futures import ThreadPoolExecutor
+from pathlib import Path
 
 from . import registry
 from .aliases import ALIASES
@@ -8,15 +10,43 @@ from .errors import ParseError
 from .intent import Intent
 from .parser import parse_chain, parse_line
 from .result import ANSWER_WORDS, CLEAR_ANSWERS, Ask, Choice, Result, clean_answer
+from . import session
+
+_SCRIPT_STACK: ContextVar[tuple[Path, ...]] = ContextVar("shelly_script_stack", default=())
+_SCRIPT_VARIABLES: ContextVar[dict[str, str] | None] = ContextVar(
+    "shelly_script_variables", default=None
+)
+
+
+def current_script_stack() -> tuple[Path, ...]:
+    return _SCRIPT_STACK.get()
+
+
+def current_variables() -> dict[str, str]:
+    variables = _SCRIPT_VARIABLES.get()
+    return variables if variables is not None else session.variables()
+
+
+def set_variable(name: str, value: str) -> None:
+    current_variables()[name] = value
 
 
 class _ScriptRun:
     def __init__(
-        self, text: str, source: str, *, dry_run: bool, interactive: bool
+        self,
+        text: str,
+        source: str,
+        *,
+        dry_run: bool,
+        interactive: bool,
+        script_stack: tuple[Path, ...],
+        script_variables: dict[str, str],
     ) -> None:
         self.source = source
         self.dry_run = dry_run
         self.interactive = interactive
+        self.script_stack = script_stack
+        self.script_variables = script_variables
         self.lines = [
             (number, raw.strip())
             for number, raw in enumerate(text.splitlines(), start=1)
@@ -33,7 +63,7 @@ class _ScriptRun:
             line_number, line = self.lines[self.index]
             self.index += 1
             try:
-                chain = parse_chain(line)
+                chain = parse_chain(line, variables=self.script_variables)
             except ParseError as error:
                 return self._fail(line_number, str(error))
 
@@ -49,7 +79,13 @@ class _ScriptRun:
         self, commands: list[Intent], index: int, line_number: int
     ) -> Result:
         while index < len(commands):
-            result = _execute(commands[index])
+            token = _SCRIPT_STACK.set(self.script_stack)
+            variables_token = _SCRIPT_VARIABLES.set(self.script_variables)
+            try:
+                result = _execute(commands[index])
+            finally:
+                _SCRIPT_STACK.reset(token)
+                _SCRIPT_VARIABLES.reset(variables_token)
             if result.ask is not None:
                 if not self.interactive:
                     return self._fail(
@@ -61,6 +97,8 @@ class _ScriptRun:
                     lambda answer: self._resume(answer, commands, index + 1, line_number),
                 ))
             if not result.ok:
+                if result.data == "script-recursion":
+                    return result
                 return self._fail(line_number, result.message)
             if result.message:
                 self.output.append(result.message)
@@ -85,6 +123,8 @@ class _ScriptRun:
                 lambda answer: self._resume(answer, commands, next_index, line_number),
             ))
         if not result.ok:
+            if result.data == "script-recursion":
+                return result
             return self._fail(line_number, result.message)
         if result.message:
             self.output.append(result.message)
@@ -119,10 +159,17 @@ def run_script_text(
     *,
     dry_run: bool = False,
     interactive: bool = False,
+    script_stack: tuple[Path, ...] = (),
+    script_variables: dict[str, str] | None = None,
 ) -> Result:
     """Run script lines, pausing for user input on confirmations when interactive."""
     return _ScriptRun(
-        text, source, dry_run=dry_run, interactive=interactive
+        text,
+        source,
+        dry_run=dry_run,
+        interactive=interactive,
+        script_stack=script_stack,
+        script_variables=script_variables if script_variables is not None else {},
     ).run()
 
 
@@ -131,7 +178,7 @@ def run_line(line: str) -> Result | None:
     if not line.strip():
         return None
     try:
-        intent = parse_line(line)
+        intent = parse_line(line, variables=current_variables())
     except ParseError as error:
         return Result.fail(str(error))
     return _execute(intent)
@@ -146,7 +193,7 @@ def run_chain(line: str, settle: Callable[[Result], Result]) -> list[Result]:
     stops the line if that one failed.
     """
     try:
-        chain = parse_chain(line)
+        chain = parse_chain(line, variables=current_variables())
     except ParseError as error:
         return [settle(Result.fail(str(error)))]
 

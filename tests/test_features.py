@@ -3,7 +3,9 @@ from pathlib import Path
 
 import pytest
 
-from shelly.core.engine import answer, run_line
+from shelly.commands import basic
+from shelly.core.engine import answer, run_chain, run_line
+from shelly.core import session
 from shelly.ui import completion
 
 
@@ -13,6 +15,83 @@ def add_browser(tmp_path, name="brave"):
     result = run_line(f'add app "{exe}" as {name}')
     answer(answer(result.ask, "1").ask, "none")
     return exe
+
+
+def test_set_stores_a_session_variable(work):
+    result = run_line('set greeting to "hello there"')
+
+    assert result.ok
+    assert session.variables()["greeting"] == "hello there"
+
+
+def test_set_rejects_invalid_variable_names(work):
+    result = run_line('set "not a name" to value')
+
+    assert not result.ok
+    assert "valid identifiers" in result.message
+
+
+def test_variable_expansion_keeps_spaces_in_one_argument(work):
+    run_line('set greeting to "hello there"')
+
+    result = run_line("say {greeting}")
+
+    assert result.ok
+    assert result.message == "hello there"
+
+
+def test_variable_value_does_not_split_an_and_then_chain(work):
+    run_line('set phrase to "first and say split"')
+
+    results = run_chain("say {phrase} and then say done", lambda result: result)
+
+    assert [result.message for result in results] == ["first and say split", "done"]
+
+
+def test_unknown_variables_are_errors(work):
+    result = run_line("say {missing}")
+
+    assert not result.ok
+    assert result.message == "Unknown variable 'missing'."
+
+
+def test_double_open_brace_produces_a_literal_brace(work):
+    result = run_line("say {{name}")
+
+    assert result.ok
+    assert result.message == "{name}"
+
+
+@pytest.mark.parametrize("value", ["-1", "nope", "nan", "inf"])
+def test_wait_rejects_invalid_times(work, value):
+    result = run_line(f"wait {value}")
+
+    assert not result.ok
+    assert "non-negative number" in result.message
+
+
+def test_wait_uses_the_requested_duration_without_actually_waiting(
+    work, monkeypatch
+):
+    durations = []
+    monkeypatch.setattr(basic.time, "sleep", durations.append)
+
+    result = run_line("wait 5")
+
+    assert result.ok
+    assert durations == [5.0]
+
+
+def test_wait_handles_ctrl_c_without_raising(work, monkeypatch):
+    def interrupt(_seconds):
+        raise KeyboardInterrupt
+
+    monkeypatch.setattr(basic.time, "sleep", interrupt)
+
+    result = run_line("wait 5")
+
+    assert not result.ok
+    assert result.message == "Wait cancelled."
 
 
 # --- open in / using a browser -----------------------------------------------------------------

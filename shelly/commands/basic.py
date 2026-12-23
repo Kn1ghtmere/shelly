@@ -1,8 +1,12 @@
+import math
+import time
+
 from ..core.errors import ParseError
 from ..core.intent import Intent
 from ..core.parser import parse_line
 from ..core.registry import command
 from ..core.result import Result
+from ..core.engine import set_variable
 
 FAREWELLS = {
     "bye": "Bye!",
@@ -26,6 +30,36 @@ def leave(intent: Intent) -> Result:
 @command("say")
 def say(intent: Intent) -> Result:
     return Result.success(intent.text)
+
+
+@command("set")
+def set_value(intent: Intent) -> Result:
+    """set <name> to <value>"""
+    if len(intent.args) != 1 or "to" not in intent.options:
+        return Result.fail('Try: set name to "value"')
+    name = intent.args[0]
+    if not name.isidentifier():
+        return Result.fail("Variable names must be valid identifiers.")
+    set_variable(name, intent.options["to"])
+    return Result.success(f"Set {name}.")
+
+
+@command("wait")
+def wait(intent: Intent) -> Result:
+    """wait <seconds>"""
+    if len(intent.args) != 1:
+        return Result.fail("Try: wait 5")
+    try:
+        seconds = float(intent.args[0])
+    except ValueError:
+        return Result.fail("Wait time must be a non-negative number of seconds.")
+    if not math.isfinite(seconds) or seconds < 0:
+        return Result.fail("Wait time must be a non-negative number of seconds.")
+    try:
+        time.sleep(seconds)
+    except KeyboardInterrupt:
+        return Result.fail("Wait cancelled.")
+    return Result.success()
 
 
 @command("parse")

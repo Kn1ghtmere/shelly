@@ -89,6 +89,107 @@ def test_run_command_executes_lines_and_skips_comments_and_blanks(work, tmp_path
     assert (work / "ready").is_dir()
 
 
+def test_script_reader_accepts_utf8_bom_on_first_line(tmp_path):
+    script = tmp_path / "bom.shy"
+    script.write_bytes(b"\xef\xbb\xbfsay ready\n")
+
+    result = run_script_file(str(script))
+
+    assert result.ok
+    assert result.message == "ready"
+
+
+def test_script_cannot_run_itself(tmp_path):
+    script = tmp_path / "self.shy"
+    script.write_text(f'run "{script}"\n', encoding="utf-8")
+
+    result = run_script_file(str(script))
+
+    assert not result.ok
+    assert result.message == "A script can't run itself."
+
+
+def test_script_cannot_run_itself_through_another_script(tmp_path):
+    first = tmp_path / "first.shy"
+    second = tmp_path / "second.shy"
+    first.write_text(f'run "{second}"\n', encoding="utf-8")
+    second.write_text(f'run "{first}"\n', encoding="utf-8")
+
+    result = run_script_file(str(first))
+
+    assert not result.ok
+    assert result.message == "A script can't run itself."
+
+
+def test_script_can_run_a_different_script(tmp_path):
+    parent = tmp_path / "parent.shy"
+    child = tmp_path / "child.shy"
+    parent.write_text(f'run "{child}"\n', encoding="utf-8")
+    child.write_text("say nested\n", encoding="utf-8")
+
+    result = run_script_file(str(parent))
+
+    assert result.ok
+    assert result.message == "nested"
+
+
+def test_script_can_set_a_variable(tmp_path):
+    script = tmp_path / "set.shy"
+    script.write_text('set greeting to "hello there"\n', encoding="utf-8")
+
+    result = run_script_file(str(script))
+
+    assert result.ok
+    assert result.message == "Set greeting."
+
+
+def test_script_can_expand_a_variable_with_spaces(tmp_path):
+    script = tmp_path / "expand.shy"
+    script.write_text(
+        'set greeting to "hello there"\nsay {greeting}\n', encoding="utf-8"
+    )
+
+    result = run_script_file(str(script))
+
+    assert result.ok
+    assert result.message == "Set greeting.\nhello there"
+
+
+def test_script_variables_do_not_leak_into_shell_or_another_script(
+    work, tmp_path
+):
+    first = tmp_path / "first.shy"
+    second = tmp_path / "second.shy"
+    first.write_text('set private to "secret"\n', encoding="utf-8")
+    second.write_text("say {private}\n", encoding="utf-8")
+
+    first_result = run_script_file(str(first))
+    shell_result = run_line("say {private}")
+    second_result = run_script_file(str(second))
+
+    assert first_result.ok
+    assert not shell_result.ok
+    assert "Unknown variable 'private'." in shell_result.message
+    assert not second_result.ok
+    assert f"{second}:1:" in second_result.message
+    assert "Unknown variable 'private'." in second_result.message
+
+
+def test_nested_script_variables_do_not_change_parent_variables(tmp_path):
+    parent = tmp_path / "parent.shy"
+    child = tmp_path / "child.shy"
+    parent.write_text(
+        f'set name to "parent"\nrun "{child}"\nsay {{name}}\n',
+        encoding="utf-8",
+    )
+    child.write_text('set name to "child"\n', encoding="utf-8")
+
+    result = run_script_file(str(parent))
+
+    assert result.ok
+    assert result.message.endswith("parent")
+
+
 def test_script_dry_run_shows_commands_without_changing_files(work, tmp_path):
     script = tmp_path / "plan.shy"
     script.write_text("# comment\nmake a folder called planned\n\nsay later\n", encoding="utf-8")
@@ -100,6 +201,22 @@ def test_script_dry_run_shows_commands_without_changing_files(work, tmp_path):
     assert "would run say later" in result.message
     assert "# comment" not in result.message
     assert not (work / "planned").exists()
+
+
+def test_script_dry_run_does_not_wait(work, tmp_path, monkeypatch):
+    from shelly.commands import basic
+
+    def unexpected_wait(_seconds):
+        pytest.fail("dry-run must not wait")
+
+    monkeypatch.setattr(basic.time, "sleep", unexpected_wait)
+    script = tmp_path / "wait.shy"
+    script.write_text("wait 5\n", encoding="utf-8")
+
+    result = run_script_file(str(script), dry_run=True)
+
+    assert result.ok
+    assert "would run wait 5" in result.message
 
 
 def test_script_stops_at_first_failure_with_source_line(work, tmp_path):
@@ -294,3 +411,11 @@ def test_run_has_a_script_help_topic():
 
     assert result.ok
     assert "run chores.shy --dry-run" in result.message
+
+
+def test_wait_has_a_help_topic():
+    result = run_line("help wait")
+
+    assert result.ok
+    assert "wait 5" in result.message
+    assert "--dry-run" in result.message

@@ -72,11 +72,25 @@ You can add your own apps with `add app "path" as name`, then change the
 browser and search choices with `app settings name`. Type `help` inside Shelly
 for more examples.
 
+## Variables
+
+I can save a value and use it in later commands:
+
+    set name to "Dani Bhoi"
+    say Hello, {name}
+
+Quotes keep a value with spaces together. Use `{{` when I want a literal
+opening brace. An unknown variable name is an error. Values I set in a script
+stay in that script and do not change my shell variables.
+
 ## Scripts
 
 I can run a `.shy` file one command at a time:
 
     # chores.shy
+    set folder to "my stuff"
+    make a folder called {folder}
+    wait 5
     list
     find report in documents
 
@@ -86,3 +100,5 @@ running them. Scripts stop at the first error. If a command needs confirmation,
 Shelly shows the file, line and question, then waits for my answer. Yes does the
 action and continues; no stops the script. Without interactive input, Shelly
 stops at the confirmation without acting.
+Use `wait 5` to pause for five seconds; Ctrl+C cancels it. A dry run prints
+the wait command without pausing.
