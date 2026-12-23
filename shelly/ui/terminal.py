@@ -9,11 +9,18 @@ from . import completion
 def main(argv: list[str] | None = None) -> int:
     arguments = sys.argv[1:] if argv is None else argv
     if arguments:
+        if arguments[0].casefold() == "overlay":
+            if len(arguments) != 1:
+                print("Usage: shelly overlay")
+                return 2
+            from .overlay import run_overlay
+
+            return run_overlay()
         from ..commands.scripts import run_script_file
 
         dry_run = len(arguments) == 2 and arguments[1] == "--dry-run"
         if len(arguments) not in (1, 2) or (len(arguments) == 2 and not dry_run):
-            print("Usage: shelly [file.shy [--dry-run]]")
+            print("Usage: shelly [overlay | file.shy [--dry-run]]")
             return 2
         interactive = sys.stdin.isatty()
         result = run_script_file(

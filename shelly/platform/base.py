@@ -1,6 +1,7 @@
 import webbrowser
 from dataclasses import dataclass
 from pathlib import Path
+from typing import Callable
 
 
 class PlatformError(Exception):
@@ -19,6 +20,18 @@ class CloseAppError(PlatformError):
 class InstalledApp:
     name: str
     path: Path
+
+
+class OverlayHotkey:
+    def start(self) -> None:
+        raise NotImplementedError
+
+    def stop(self) -> None:
+        raise NotImplementedError
+
+    @property
+    def error(self) -> PlatformError | None:
+        return None
 
 
 class Platform:
@@ -80,3 +93,9 @@ class Platform:
     def set_volume(self, percent: int, music_only: bool) -> str:
         """Set the volume. Returns what was changed, like 'system volume'."""
         raise NotImplementedError
+
+    def create_overlay_hotkey(self, on_hotkey: Callable[[], None]) -> OverlayHotkey:
+        raise PlatformError("The Shelly overlay isn't supported on this platform yet.")
+
+    def overlay_work_area(self, x: int, y: int) -> tuple[int, int, int, int]:
+        raise PlatformError("The Shelly overlay isn't supported on this platform yet.")

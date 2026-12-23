@@ -110,6 +110,16 @@ myself. I reopen Shelly when the helper says the update is done.
 
 An update in a script still waits for my confirmation.
 
+## Windows overlay
+
+I can start the small command box with:
+
+    shelly overlay
+
+Press Ctrl+Alt+Space to show or hide it, or Esc to hide it. Enter does nothing
+yet. Shelly tells me if another app already uses the hotkey. The overlay isn't
+supported on Linux or macOS yet.
+
 ## Variables
 
 I can save a value and use it in later commands:

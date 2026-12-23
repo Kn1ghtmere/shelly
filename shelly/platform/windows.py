@@ -8,8 +8,9 @@ import subprocess
 import time
 import webbrowser
 from pathlib import Path
+from typing import Callable
 
-from .base import CloseAppError, InstalledApp, Platform, PlatformError
+from .base import CloseAppError, InstalledApp, OverlayHotkey, Platform, PlatformError
 
 _NO_WINDOW = getattr(subprocess, "CREATE_NO_WINDOW", 0)
 _DETACHED_PROCESS = getattr(subprocess, "DETACHED_PROCESS", 0x00000008)
@@ -26,6 +27,19 @@ _FORCE_CLOSE_POLL_INTERVAL = 0.2
 class WindowsPlatform(Platform):
     key = "windows"
     supports_uninstall = True
+
+    def create_overlay_hotkey(self, on_hotkey: Callable[[], None]) -> OverlayHotkey:
+        from .windows_overlay import WindowsHotkeyListener
+
+        return WindowsHotkeyListener(on_hotkey)
+
+    def overlay_work_area(self, x: int, y: int) -> tuple[int, int, int, int]:
+        from .windows_overlay import monitor_work_area
+
+        try:
+            return monitor_work_area(x, y)
+        except OSError as error:
+            raise PlatformError(f"I couldn't find the current monitor: {error}") from error
 
     def detect_apps(self) -> list[InstalledApp]:
         apps: dict[str, InstalledApp] = {}

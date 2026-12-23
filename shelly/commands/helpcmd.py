@@ -103,6 +103,12 @@ TOPICS: dict[str, list[str]] = {
         "Show the version of Shelly that's running.",
         "  version",
     ],
+    "overlay": [
+        "Open a small Windows command box with a global hotkey.",
+        "  shelly overlay",
+        "Ctrl+Alt+Space shows or hides it. Esc hides it. Enter does nothing yet.",
+        "The overlay isn't supported on Linux or macOS yet.",
+    ],
     "update": [
         "Check npm and GitHub for newer Shelly releases. I'll ask before installing.",
         "  update          (choose from newer releases)",
