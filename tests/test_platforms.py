@@ -554,9 +554,14 @@ def test_windows_open_url_in_focuses_matching_browser(monkeypatch):
 def test_windows_default_web_open_focuses_resolved_default_browser(monkeypatch):
     calls = []
     executable = r"C:\Apps\Browser\browser.exe"
+
+    class FakeWindowsDefault:
+        pass
+
     monkeypatch.setattr(
-        windows.webbrowser, "get", lambda: windows.webbrowser.WindowsDefault()
+        windows.webbrowser, "WindowsDefault", FakeWindowsDefault, raising=False
     )
+    monkeypatch.setattr(windows.webbrowser, "get", lambda: FakeWindowsDefault())
     monkeypatch.setattr(windows, "_default_url_executable", lambda: executable)
     monkeypatch.setattr(windows, "_safe_window_snapshot", lambda: {})
     monkeypatch.setattr(

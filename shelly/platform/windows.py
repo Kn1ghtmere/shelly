@@ -533,7 +533,7 @@ def _run_elevated_taskkill(image: str, *, force: bool) -> int:
     if force:
         args.extend(["/F", "/T"])
     args.extend(["/IM", image])
-    taskkill = os.path.join(
+    taskkill = ntpath.join(
         os.environ.get("SystemRoot", r"C:\Windows"), "System32", "taskkill.exe"
     )
     info = ShellExecuteInfo()

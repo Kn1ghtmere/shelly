@@ -68,8 +68,8 @@ def test_version_matches_project_and_npm_metadata(work):
 def test_update_checks_both_sources_only_when_requested(work, monkeypatch):
     calls = fake_releases(
         monkeypatch,
-        npm_versions=[__version__, "0.3.0"],
-        github_tags=[f"v{__version__}", "v0.3.0"],
+        npm_versions=[__version__, "0.4.0"],
+        github_tags=[f"v{__version__}", "v0.4.0"],
     )
     monkeypatch.setenv("SHELLY_INSTALL_SOURCE", "npm")
 
@@ -104,24 +104,24 @@ def test_multiple_versions_are_newest_first_and_selection_is_confirmed(
 ):
     fake_releases(
         monkeypatch,
-        npm_versions=["0.3.0", "0.10.0"],
-        github_tags=["v0.3.0"],
+        npm_versions=["0.4.0", "0.10.0"],
+        github_tags=["v0.4.0"],
     )
     monkeypatch.setenv("SHELLY_INSTALL_SOURCE", "npm")
 
     result = run_line("update")
 
     assert result.ask is not None
-    assert result.ask.prompt.index("0.10.0") < result.ask.prompt.index("0.3.0")
+    assert result.ask.prompt.index("0.10.0") < result.ask.prompt.index("0.4.0")
     selected = answer(result.ask, "2")
     assert selected.ask is not None
-    assert "0.3.0" in selected.ask.prompt
+    assert "0.4.0" in selected.ask.prompt
 
 
 def test_update_latest_still_requires_confirmation(work, monkeypatch):
     fake_releases(
         monkeypatch,
-        npm_versions=["0.3.0", "0.10.0"],
+        npm_versions=["0.4.0", "0.10.0"],
         github_tags=[],
     )
     monkeypatch.setenv("SHELLY_INSTALL_SOURCE", "npm")
@@ -133,7 +133,7 @@ def test_update_latest_still_requires_confirmation(work, monkeypatch):
 
 
 def test_latest_confirmation_decline_does_not_install(work, monkeypatch):
-    fake_releases(monkeypatch, npm_versions=["0.3.0", "0.10.0"], github_tags=[])
+    fake_releases(monkeypatch, npm_versions=["0.4.0", "0.10.0"], github_tags=[])
     monkeypatch.setenv("SHELLY_INSTALL_SOURCE", "npm")
     calls = []
     monkeypatch.setattr(
@@ -150,9 +150,9 @@ def test_latest_confirmation_decline_does_not_install(work, monkeypatch):
 @pytest.mark.parametrize(
     ("source", "expected"),
     [
-        ("npm", "@kn1ghtmere/shelly@0.3.0"),
-        ("pipx", "git+https://github.com/Kn1ghtmere/shelly.git@v0.3.0"),
-        ("pip", "git+https://github.com/Kn1ghtmere/shelly.git@v0.3.0"),
+        ("npm", "@kn1ghtmere/shelly@0.4.0"),
+        ("pipx", "git+https://github.com/Kn1ghtmere/shelly.git@v0.4.0"),
+        ("pip", "git+https://github.com/Kn1ghtmere/shelly.git@v0.4.0"),
     ],
 )
 def test_update_only_offers_versions_from_detected_source(
@@ -160,7 +160,7 @@ def test_update_only_offers_versions_from_detected_source(
 ):
     fake_releases(
         monkeypatch,
-        npm_versions=["0.3.0"],
+        npm_versions=["0.4.0"],
         github_tags=["v0.4.0"],
     )
     monkeypatch.setenv("SHELLY_INSTALL_SOURCE", source)
@@ -168,7 +168,7 @@ def test_update_only_offers_versions_from_detected_source(
     result = run_line("update")
 
     assert result.ask is not None
-    expected_version = "0.3.0" if source == "npm" else "v0.4.0"
+    expected_version = "0.4.0" if source == "npm" else "v0.4.0"
     assert expected_version in result.ask.prompt
     assert ("v0.4.0" in result.ask.prompt) == (source != "npm")
 
@@ -219,7 +219,7 @@ def test_install_source_detects_pipx_versus_other_python_env(
 
 
 def test_yes_installs_exact_version_and_says_to_restart(work, monkeypatch):
-    fake_releases(monkeypatch, npm_versions=["0.3.0"], github_tags=[])
+    fake_releases(monkeypatch, npm_versions=["0.4.0"], github_tags=[])
     monkeypatch.setenv("SHELLY_INSTALL_SOURCE", "npm")
     monkeypatch.setattr(update_module.sys, "platform", "linux")
     calls = []
@@ -234,15 +234,15 @@ def test_yes_installs_exact_version_and_says_to_restart(work, monkeypatch):
 
     assert installed.ok
     assert "Restart Shelly" in installed.message
-    assert calls[0][0] == ["npm", "install", "--global", "@kn1ghtmere/shelly@0.3.0"]
+    assert calls[0][0] == ["npm", "install", "--global", "@kn1ghtmere/shelly@0.4.0"]
     assert calls[0][1]["timeout"] == 120
 
 
 @pytest.mark.parametrize(
     ("source", "expected"),
     [
-        ("pipx", ["pipx", "install", "--force", "git+https://github.com/Kn1ghtmere/shelly.git@v0.3.0"]),
-        ("pip", ["python", "-m", "pip", "install", "--upgrade", "git+https://github.com/Kn1ghtmere/shelly.git@v0.3.0"]),
+        ("pipx", ["pipx", "install", "--force", "git+https://github.com/Kn1ghtmere/shelly.git@v0.4.0"]),
+        ("pip", ["python", "-m", "pip", "install", "--upgrade", "git+https://github.com/Kn1ghtmere/shelly.git@v0.4.0"]),
     ],
 )
 def test_python_install_commands_target_exact_github_tag(
@@ -251,19 +251,19 @@ def test_python_install_commands_target_exact_github_tag(
     if source == "pip":
         expected[0] = update_module.sys.executable
 
-    assert update_module._install_command(source, "v0.3.0") == expected
+    assert update_module._install_command(source, "v0.4.0") == expected
 
 
 def test_python_install_preserves_unprefixed_github_tag(work):
-    command = update_module._install_command("pip", "0.3.0")
+    command = update_module._install_command("pip", "0.4.0")
 
-    assert command[-1].endswith("@0.3.0")
+    assert command[-1].endswith("@0.4.0")
 
 
 def test_multiple_versions_accept_latest_and_cancel(work, monkeypatch):
     fake_releases(
         monkeypatch,
-        npm_versions=["0.3.0", "0.4.0"],
+        npm_versions=["0.4.0", "0.5.0"],
         github_tags=[],
     )
     monkeypatch.setenv("SHELLY_INSTALL_SOURCE", "npm")
@@ -271,7 +271,7 @@ def test_multiple_versions_accept_latest_and_cancel(work, monkeypatch):
     result = run_line("update")
     latest = answer(result.ask, "latest")
     assert latest.ask is not None
-    assert "0.4.0" in latest.ask.prompt
+    assert "0.5.0" in latest.ask.prompt
 
     result = run_line("update")
     cancelled = answer(result.ask, "cancel")
@@ -280,7 +280,7 @@ def test_multiple_versions_accept_latest_and_cancel(work, monkeypatch):
 
 
 def test_no_does_not_install(work, monkeypatch):
-    fake_releases(monkeypatch, npm_versions=["0.3.0"], github_tags=[])
+    fake_releases(monkeypatch, npm_versions=["0.4.0"], github_tags=[])
     monkeypatch.setenv("SHELLY_INSTALL_SOURCE", "npm")
     calls = []
     monkeypatch.setattr(update_module.subprocess, "run", lambda *a, **k: calls.append(a))
@@ -293,7 +293,7 @@ def test_no_does_not_install(work, monkeypatch):
 
 
 def test_windows_prints_safe_command_without_running_installer(work, monkeypatch):
-    fake_releases(monkeypatch, npm_versions=["0.3.0"], github_tags=[])
+    fake_releases(monkeypatch, npm_versions=["0.4.0"], github_tags=[])
     monkeypatch.setenv("SHELLY_INSTALL_SOURCE", "npm")
     monkeypatch.setattr(update_module.sys, "platform", "win32")
     calls = []
@@ -304,14 +304,14 @@ def test_windows_prints_safe_command_without_running_installer(work, monkeypatch
 
     assert deferred.ok
     assert "Close Shelly" in deferred.message
-    assert "npm install --global @kn1ghtmere/shelly@0.3.0" in deferred.message
+    assert "npm install --global @kn1ghtmere/shelly@0.4.0" in deferred.message
     assert calls == []
 
 
 def test_update_latest_picks_newest_and_confirmation_happens_in_script(
     work, tmp_path, monkeypatch
 ):
-    fake_releases(monkeypatch, npm_versions=["0.3.0"], github_tags=[])
+    fake_releases(monkeypatch, npm_versions=["0.4.0"], github_tags=[])
     monkeypatch.setenv("SHELLY_INSTALL_SOURCE", "npm")
     script = tmp_path / "update.shy"
     script.write_text("update latest\n", encoding="utf-8")
@@ -320,11 +320,11 @@ def test_update_latest_picks_newest_and_confirmation_happens_in_script(
 
     assert result.ask is not None
     assert "update.py" not in result.ask.prompt
-    assert "0.3.0" in result.ask.prompt
+    assert "0.4.0" in result.ask.prompt
 
 
 def test_noninteractive_script_update_does_not_install(work, tmp_path, monkeypatch):
-    fake_releases(monkeypatch, npm_versions=["0.3.0"], github_tags=[])
+    fake_releases(monkeypatch, npm_versions=["0.4.0"], github_tags=[])
     monkeypatch.setenv("SHELLY_INSTALL_SOURCE", "npm")
     calls = []
     monkeypatch.setattr(
