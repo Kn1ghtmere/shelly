@@ -4,7 +4,7 @@ build-backend = "setuptools.build_meta"
 
 [project]
 name = "shelly"
-version = "0.2.0"
+dynamic = ["version"]
 description = "A beginner-friendly shell you talk to in plain English."
 readme = "README.md"
 requires-python = ">=3.11"
@@ -14,6 +14,9 @@ shelly = "shelly.ui.terminal:main"
 
 [tool.setuptools.packages.find]
 include = ["shelly*"]
+
+[tool.setuptools.dynamic]
+version = {attr = "shelly._version.__version__"}
 
 [tool.setuptools.package-data]
 shelly = ["data/*.toml"]

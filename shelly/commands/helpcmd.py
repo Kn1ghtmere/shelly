@@ -80,6 +80,7 @@ TOPICS: dict[str, list[str]] = {
         "  shelly chores.shy    (run a script from your terminal)",
         "Confirmations show the file and line, then wait for your answer. Yes continues; no stops.",
         "Without interactive input, confirmations stop the script without acting.",
+        "An update in a script always waits for confirmation.",
     ],
     "set": [
         "Save a value under a name for this Shelly session or script. Script values stay in that script.",
@@ -90,6 +91,19 @@ TOPICS: dict[str, list[str]] = {
         "Pause for a number of seconds. Ctrl+C cancels the wait.",
         "  wait 5",
         "Scripts in --dry-run mode show waits without pausing.",
+    ],
+    "version": [
+        "Show the version of Shelly that's running.",
+        "  version",
+    ],
+    "update": [
+        "Check npm and GitHub for newer Shelly releases. I'll ask before installing.",
+        "  update          (choose from newer releases)",
+        "  update latest   (confirm before installing the newest release)",
+        "npm installs use npm releases; pip and pipx installs use GitHub tags.",
+        "On Windows, close Shelly and run the printed install command yourself.",
+        "A local git checkout should be updated with git pull.",
+        "Scripts also wait for confirmation before updating.",
     ],
     "detect": [
         "Find installed apps and save their names and executable paths.",
@@ -151,6 +165,8 @@ OVERVIEW = """Here's what I can do. Type  help <topic>  for examples.
   scripts   run simple .shy files
   set       save and use named values
   wait      pause for some seconds
+  version   show the current version
+  update    check for a newer version
   music     play, pause, volume    and       several commands in one line
   quotes    when to use "quotes"   in        'tools in assets in D:'
 

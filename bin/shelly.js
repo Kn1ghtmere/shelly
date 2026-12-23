@@ -69,6 +69,7 @@ const packageRoot = path.resolve(__dirname, "..");
 const existingPythonPath = process.env.PYTHONPATH;
 const env = {
   ...process.env,
+  SHELLY_INSTALL_SOURCE: "npm",
   PYTHONPATH: existingPythonPath
     ? `${packageRoot}${path.delimiter}${existingPythonPath}`
     : packageRoot,

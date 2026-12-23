@@ -72,6 +72,18 @@ You can add your own apps with `add app "path" as name`, then change the
 browser and search choices with `app settings name`. Type `help` inside Shelly
 for more examples.
 
+## Updating
+
+Type `version` to see which version I'm running. `update` checks npm and
+GitHub for newer releases and asks before installing one. `update latest`
+chooses the newest available version but still asks me to confirm.
+
+The update source depends on how Shelly was installed: npm installs use npm
+releases, while pip and pipx installs use GitHub tags. If I'm running from a
+git checkout, I use `git pull`. On Windows, Shelly prints the install command
+so I can close Shelly before running it, then restart Shelly afterward.
+An update in a script also waits for my confirmation.
+
 ## Variables
 
 I can save a value and use it in later commands:
