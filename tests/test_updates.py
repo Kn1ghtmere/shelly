@@ -200,18 +200,20 @@ def test_git_checkout_is_told_to_pull_without_network(work, monkeypatch):
 
 
 @pytest.mark.parametrize(
-    ("prefix", "expected"),
+    ("prefix_parts", "expected"),
     [
-        (r"C:\Users\someone\pipx\venvs\shelly", "pipx"),
-        (r"C:\Users\someone\venvs\shelly", "pip"),
+        (("root", "pipx", "venvs", "shelly"), "pipx"),
+        (("root", "venvs", "shelly"), "pip"),
     ],
 )
 def test_install_source_detects_pipx_versus_other_python_env(
-    work, monkeypatch, prefix, expected
+    work, monkeypatch, prefix_parts, expected
 ):
     monkeypatch.delenv("SHELLY_INSTALL_SOURCE", raising=False)
     monkeypatch.setattr(update_module, "_is_git_checkout", lambda: False)
-    monkeypatch.setattr(update_module.sys, "prefix", prefix)
+    monkeypatch.setattr(
+        update_module.sys, "prefix", str(Path(*prefix_parts).resolve())
+    )
 
     assert update_module._install_source() == expected
 
