@@ -324,6 +324,29 @@ def test_windows_console_app_launch_is_detached(monkeypatch, no_window_focus):
     }
 
 
+def test_windows_open_helpers_do_not_create_console_windows(monkeypatch, tmp_path):
+    calls = []
+    monkeypatch.setattr(
+        windows.subprocess,
+        "Popen",
+        lambda *args, **kwargs: calls.append((args, kwargs)),
+    )
+
+    windows._launch_with_shell_on_elevation(
+        ["browser.exe", "https://example.test"],
+        "browser.exe",
+        "browser",
+    )
+    windows.WindowsPlatform().reveal(tmp_path / "file.txt")
+
+    assert len(calls) == 2
+    for _args, kwargs in calls:
+        assert kwargs["stdin"] is windows.subprocess.DEVNULL
+        assert kwargs["stdout"] is windows.subprocess.DEVNULL
+        assert kwargs["stderr"] is windows.subprocess.DEVNULL
+        assert kwargs["creationflags"] == windows._DETACHED_PROCESS
+
+
 def test_windows_app_uses_shell_when_not_on_path(monkeypatch, no_window_focus):
     opened = []
     monkeypatch.setattr(windows.shutil, "which", lambda name: None)

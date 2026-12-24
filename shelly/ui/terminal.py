@@ -10,8 +10,27 @@ def main(argv: list[str] | None = None) -> int:
     arguments = sys.argv[1:] if argv is None else argv
     if arguments:
         if arguments[0].casefold() == "overlay":
+            if len(arguments) == 2 and arguments[1].casefold() in {"start", "stop"}:
+                from ..platform.windows_overlay import (
+                    request_overlay_stop,
+                    start_overlay_background,
+                )
+
+                if arguments[1].casefold() == "start":
+                    ok, message = start_overlay_background()
+                else:
+                    ok, message = request_overlay_stop()
+                print(message)
+                return 0 if ok else 1
+            if (
+                len(arguments) == 3
+                and arguments[1] == "--background"
+            ):
+                from ..platform.windows_overlay import run_background_overlay
+
+                return run_background_overlay(arguments[2])
             if len(arguments) != 1:
-                print("Usage: shelly overlay")
+                print("Usage: shelly overlay [start | stop]")
                 return 2
             from .overlay import run_overlay
 

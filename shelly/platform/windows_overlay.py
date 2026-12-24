@@ -1,9 +1,17 @@
 """Windows global-hotkey and monitor helpers for Shelly's overlay."""
 
 import ctypes
+import json
+import os
+import re
+import shutil
+import subprocess
 import sys
 import threading
+import time
+import uuid
 from ctypes import wintypes
+from pathlib import Path
 from typing import Callable
 
 from .base import OverlayHotkey, PlatformError
@@ -16,6 +24,229 @@ _MOD_CONTROL = 0x0002
 _VK_SPACE = 0x20
 _ERROR_HOTKEY_ALREADY_REGISTERED = 1409
 _PM_NOREMOVE = 0x0000
+_NO_WINDOW = getattr(subprocess, "CREATE_NO_WINDOW", 0x08000000)
+_DETACHED_PROCESS = getattr(subprocess, "DETACHED_PROCESS", 0x00000008)
+_START_TIMEOUT = 8.0
+_TOKEN_PATTERN = re.compile(r"^[0-9a-f]{32}$")
+
+
+def _config_dir() -> Path:
+    return Path.home() / ".shelly"
+
+
+def _lock_path(config_dir: Path | None = None) -> Path:
+    return (config_dir or _config_dir()) / "overlay.lock"
+
+
+def _stop_path(config_dir: Path | None = None) -> Path:
+    return (config_dir or _config_dir()) / "overlay.stop"
+
+
+def _status_path(token: str, config_dir: Path | None = None) -> Path:
+    if _TOKEN_PATTERN.fullmatch(token) is None:
+        raise ValueError("The overlay startup token is invalid.")
+    return (config_dir or _config_dir()) / f"overlay-start-{token}.json"
+
+
+def _acquire_lock(config_dir: Path | None = None):
+    import msvcrt
+
+    path = _lock_path(config_dir)
+    path.parent.mkdir(parents=True, exist_ok=True)
+    handle = path.open("a+b")
+    try:
+        handle.seek(0, os.SEEK_END)
+        if handle.tell() == 0:
+            handle.write(b"\0")
+            handle.flush()
+        handle.seek(0)
+        msvcrt.locking(handle.fileno(), msvcrt.LK_NBLCK, 1)
+    except OSError:
+        handle.close()
+        return None
+    return handle
+
+
+def _release_lock(handle) -> None:
+    import msvcrt
+
+    try:
+        handle.seek(0)
+        msvcrt.locking(handle.fileno(), msvcrt.LK_UNLCK, 1)
+    finally:
+        handle.close()
+
+
+def _overlay_is_running(config_dir: Path | None = None) -> bool:
+    handle = _acquire_lock(config_dir)
+    if handle is None:
+        return True
+    _release_lock(handle)
+    return False
+
+
+def request_overlay_stop(
+    config_dir: Path | None = None,
+    *,
+    is_running: Callable[[Path | None], bool] | None = None,
+    sleep: Callable[[float], None] | None = None,
+    monotonic: Callable[[], float] | None = None,
+    timeout: float = 5.0,
+) -> tuple[bool, str]:
+    if not sys.platform.startswith("win"):
+        return False, "The Shelly overlay isn't supported on this platform yet."
+    is_running = _overlay_is_running if is_running is None else is_running
+    sleep = time.sleep if sleep is None else sleep
+    monotonic = time.monotonic if monotonic is None else monotonic
+    try:
+        if not is_running(config_dir):
+            return False, "The Shelly overlay isn't running."
+        stop_path = _stop_path(config_dir)
+        stop_path.parent.mkdir(parents=True, exist_ok=True)
+        stop_path.write_text("stop", encoding="ascii")
+        deadline = monotonic() + timeout
+        while is_running(config_dir):
+            if monotonic() >= deadline:
+                return False, "The Shelly overlay didn't stop before the timeout."
+            sleep(0.05)
+    except OSError as error:
+        return False, f"I couldn't stop the Shelly overlay: {error}"
+    return True, "Shelly overlay stopped."
+
+
+def _write_start_status(
+    token: str, ready: bool, message: str = "", config_dir: Path | None = None
+) -> None:
+    status = _status_path(token, config_dir)
+    status.parent.mkdir(parents=True, exist_ok=True)
+    status.write_text(
+        json.dumps({"ready": ready, "message": message}),
+        encoding="utf-8",
+    )
+
+
+def log_overlay_error(
+    context: str,
+    error: BaseException | str,
+    *,
+    config_dir: Path | None = None,
+) -> None:
+    detail = error if isinstance(error, str) else type(error).__name__
+    try:
+        log_path = (config_dir or _config_dir()) / "overlay.log"
+        log_path.parent.mkdir(parents=True, exist_ok=True)
+        with log_path.open("a", encoding="utf-8") as handle:
+            handle.write(f"{time.strftime('%Y-%m-%d %H:%M:%S')} {context}: {detail}\n")
+    except OSError:
+        pass
+
+
+def start_overlay_background(
+    python_executable: str | None = None,
+    *,
+    config_dir: Path | None = None,
+    popen: Callable[..., object] | None = None,
+    sleep: Callable[[float], None] | None = None,
+    monotonic: Callable[[], float] | None = None,
+    timeout: float = _START_TIMEOUT,
+) -> tuple[bool, str]:
+    if not sys.platform.startswith("win"):
+        return False, "The Shelly overlay isn't supported on this platform yet."
+
+    def fail(message: str) -> tuple[bool, str]:
+        log_overlay_error(
+            "Background overlay startup failed", message, config_dir=config_dir
+        )
+        return False, message
+
+    python_executable = sys.executable if python_executable is None else python_executable
+    python_path = Path(python_executable)
+    pythonw = (
+        python_path
+        if python_path.name.casefold() == "pythonw.exe"
+        else python_path.with_name("pythonw.exe")
+    )
+    if not pythonw.is_file():
+        found = shutil.which("pythonw.exe")
+        if found:
+            pythonw = Path(found)
+        else:
+            return fail(f"I couldn't find pythonw.exe beside {python_path}.")
+
+    popen = subprocess.Popen if popen is None else popen
+    sleep = time.sleep if sleep is None else sleep
+    monotonic = time.monotonic if monotonic is None else monotonic
+    token = uuid.uuid4().hex
+    status_path = _status_path(token, config_dir)
+    try:
+        status_path.unlink(missing_ok=True)
+        process = popen(
+            [
+                str(pythonw),
+                "-m",
+                "shelly",
+                "overlay",
+                "--background",
+                token,
+            ],
+            cwd=str(Path.cwd()),
+            env=os.environ.copy(),
+            stdin=subprocess.DEVNULL,
+            stdout=subprocess.DEVNULL,
+            stderr=subprocess.DEVNULL,
+            creationflags=_DETACHED_PROCESS | _NO_WINDOW,
+            close_fds=True,
+        )
+    except (OSError, subprocess.SubprocessError) as error:
+        return fail(f"I couldn't start Shelly's background overlay: {error}")
+
+    deadline = monotonic() + timeout
+    while monotonic() < deadline:
+        try:
+            if status_path.is_file():
+                status = json.loads(status_path.read_text(encoding="utf-8"))
+                status_path.unlink(missing_ok=True)
+                if not isinstance(status, dict) or not isinstance(status.get("ready"), bool):
+                    return fail("The background overlay returned an invalid startup status.")
+                if status["ready"]:
+                    return True, "Shelly overlay started. Press Ctrl+Alt+Space to show it."
+                message = status.get("message")
+                reason = str(message) if isinstance(message, str) and message else (
+                    "The background overlay couldn't register its hotkey."
+                )
+                return fail(reason)
+            if process.poll() is not None:
+                return fail("The background overlay exited before registering its hotkey.")
+        except (OSError, ValueError, json.JSONDecodeError) as error:
+            try:
+                status_path.unlink(missing_ok=True)
+            except OSError:
+                pass
+            return fail(f"I couldn't check whether the background overlay started: {error}")
+        sleep(0.05)
+    try:
+        if process.poll() is None:
+            process.terminate()
+    except (OSError, subprocess.SubprocessError) as error:
+        return fail(
+            "The background overlay didn't register its hotkey before the timeout; "
+            f"I couldn't stop the process: {error}"
+        )
+    return fail("The background overlay didn't register its hotkey before the timeout.")
+
+
+def run_background_overlay(token: str) -> int:
+    if not sys.platform.startswith("win"):
+        return 1
+    try:
+        _status_path(token)
+    except ValueError as error:
+        log_overlay_error("Invalid background startup request", error)
+        return 1
+    from .windows import WindowsPlatform
+    from ..ui.overlay import run_overlay
+
+    return run_overlay(WindowsPlatform(), background_token=token)
 
 
 class _POINT(ctypes.Structure):
@@ -81,6 +312,28 @@ class _WindowsOverlayApi:
         ]
         self.user32.GetMonitorInfoW.restype = wintypes.BOOL
         self.kernel32.GetCurrentThreadId.restype = wintypes.DWORD
+        self._instance_lock = None
+
+    def acquire_instance(self) -> bool:
+        self._instance_lock = _acquire_lock()
+        if self._instance_lock is None:
+            return False
+        try:
+            _stop_path().unlink(missing_ok=True)
+        except OSError:
+            _release_lock(self._instance_lock)
+            self._instance_lock = None
+            raise
+        return True
+
+    def release_instance(self) -> None:
+        if self._instance_lock is not None:
+            handle = self._instance_lock
+            self._instance_lock = None
+            _release_lock(handle)
+
+    def stop_requested(self) -> bool:
+        return _stop_path().is_file()
 
     def current_thread_id(self) -> int:
         return int(self.kernel32.GetCurrentThreadId())
@@ -140,6 +393,7 @@ class WindowsHotkeyListener(OverlayHotkey):
         self._ready = threading.Event()
         self._error: PlatformError | None = None
         self._registered = False
+        self._instance_acquired = False
 
     @property
     def error(self) -> PlatformError | None:
@@ -148,6 +402,16 @@ class WindowsHotkeyListener(OverlayHotkey):
     def start(self) -> None:
         if self._thread is not None:
             raise PlatformError("The overlay hotkey listener was already started.")
+        acquire_instance = getattr(self._api, "acquire_instance", None)
+        if acquire_instance is not None:
+            try:
+                if not acquire_instance():
+                    raise PlatformError("The Shelly overlay is already running.")
+                self._instance_acquired = True
+            except PlatformError:
+                raise
+            except OSError as error:
+                raise PlatformError(f"I couldn't reserve the Shelly overlay: {error}") from error
         self._thread = threading.Thread(
             target=self._listen, name="shelly-overlay-hotkey", daemon=True
         )
@@ -155,24 +419,42 @@ class WindowsHotkeyListener(OverlayHotkey):
             self._thread.start()
         except RuntimeError as error:
             self._error = PlatformError(f"I couldn't start the overlay hotkey listener: {error}")
+            self._release_instance()
             raise self._error from error
         if not self._ready.wait(timeout=5):
             if self._thread_id is not None:
                 self._api.post_quit(self._thread_id)
                 self._thread.join(timeout=2)
+            if not self._thread.is_alive():
+                self._release_instance()
             raise PlatformError("Windows didn't respond while registering the overlay hotkey.")
         if self._error is not None:
             self._thread.join()
+            self._release_instance()
             raise self._error
 
     def stop(self) -> None:
         if self._thread is None or not self._thread.is_alive():
+            self._release_instance()
             return
         if self._thread_id is None or not self._api.post_quit(self._thread_id):
             raise PlatformError("I couldn't stop the overlay hotkey listener.")
         self._thread.join(timeout=2)
         if self._thread.is_alive():
             raise PlatformError("The overlay hotkey listener didn't stop.")
+        self._release_instance()
+
+    def stop_requested(self) -> bool:
+        stop_requested = getattr(self._api, "stop_requested", None)
+        return bool(stop_requested()) if stop_requested is not None else False
+
+    def _release_instance(self) -> None:
+        if not self._instance_acquired:
+            return
+        self._instance_acquired = False
+        release_instance = getattr(self._api, "release_instance", None)
+        if release_instance is not None:
+            release_instance()
 
     def _listen(self) -> None:
         try:

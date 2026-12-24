@@ -317,7 +317,13 @@ ConvertTo-Json -InputObject @($apps) -Compress
 
     def reveal(self, path: Path) -> None:
         # explorer reports exit code 1 even when it works, so don't check it.
-        subprocess.Popen(f'explorer /select,"{path}"')
+        subprocess.Popen(
+            f'explorer /select,"{path}"',
+            stdin=subprocess.DEVNULL,
+            stdout=subprocess.DEVNULL,
+            stderr=subprocess.DEVNULL,
+            creationflags=_DETACHED_PROCESS,
+        )
 
     def trash(self, path: Path) -> None:
         method = "DeleteDirectory" if path.is_dir() else "DeleteFile"
@@ -605,6 +611,10 @@ def _launch_with_shell_on_elevation(
     arguments: str | None = None,
     **popen_options,
 ) -> None:
+    popen_options.setdefault("stdin", subprocess.DEVNULL)
+    popen_options.setdefault("stdout", subprocess.DEVNULL)
+    popen_options.setdefault("stderr", subprocess.DEVNULL)
+    popen_options.setdefault("creationflags", _DETACHED_PROCESS)
     try:
         subprocess.Popen(command, **popen_options)
     except OSError as error:

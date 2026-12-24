@@ -1,5 +1,5 @@
 from shelly import commands  # noqa: F401
-from shelly.core.engine import run_line
+from shelly.core.engine import run_chain, run_line
 
 
 def test_hello_works():
@@ -41,3 +41,20 @@ def test_parse_command_shows_the_breakdown():
     assert result.ok
     assert "'volume': '50'" in result.message
     assert "open" in result.message
+
+
+def test_run_chain_notifies_observer_for_each_command():
+    results = []
+
+    def settle(result):
+        return result
+
+    run_chain(
+        "say first and say second",
+        settle,
+        on_result=lambda intent, result: results.append(
+            (intent.verb, result.message)
+        ),
+    )
+
+    assert set(results) == {("say", "first"), ("say", "second")}

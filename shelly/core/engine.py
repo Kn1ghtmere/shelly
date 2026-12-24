@@ -184,13 +184,19 @@ def run_line(line: str) -> Result | None:
     return _execute(intent)
 
 
-def run_chain(line: str, settle: Callable[[Result], Result]) -> list[Result]:
+def run_chain(
+    line: str,
+    settle: Callable[[Result], Result],
+    *,
+    on_result: Callable[[Intent, Result], None] | None = None,
+) -> list[Result]:
     """Run a line that may hold several commands.
 
     `settle` belongs to the front end: it shows a result, asks any question
     the result raises, and returns the final Result. Commands joined by
     'and' run at the same time; 'and then' waits for the one before it and
-    stops the line if that one failed.
+    stops the line if that one failed. `on_result`, when supplied, is called
+    as each command finishes, including commands running in parallel.
     """
     try:
         chain = parse_chain(line, variables=current_variables())
@@ -200,7 +206,7 @@ def run_chain(line: str, settle: Callable[[Result], Result]) -> list[Result]:
     finals: list[Result] = []
     for index, stage in enumerate(chain.stages):
         failed = False
-        for result in _run_stage(stage):
+        for intent, result in zip(stage, _run_stage(stage, on_result)):
             final = settle(result)
             finals.append(final)
             if final.should_exit:
@@ -226,11 +232,20 @@ def suggest_command(word: str) -> str | None:
 # --- internals ------------------------------------------------------------
 
 
-def _run_stage(stage: list[Intent]) -> list[Result]:
+def _run_stage(
+    stage: list[Intent],
+    on_result: Callable[[Intent, Result], None] | None = None,
+) -> list[Result]:
+    def execute(intent: Intent) -> Result:
+        result = _execute(intent)
+        if on_result is not None:
+            on_result(intent, result)
+        return result
+
     if len(stage) == 1:
-        return [_execute(stage[0])]
+        return [execute(stage[0])]
     with ThreadPoolExecutor(max_workers=len(stage)) as pool:
-        return list(pool.map(_execute, stage))
+        return list(pool.map(execute, stage))
 
 
 def _execute(intent: Intent) -> Result:

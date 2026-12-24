@@ -93,8 +93,21 @@ def _is_git_checkout() -> bool:
 
 def _install_command(source: str, version: str) -> list[str]:
     return build_install_command(
-        source, version, sys.executable, windows=sys.platform == "win32"
+        source,
+        version,
+        _console_python_executable(),
+        windows=sys.platform == "win32",
     )
+
+
+def _console_python_executable() -> str:
+    executable = Path(sys.executable)
+    if sys.platform != "win32" or executable.name.casefold() != "pythonw.exe":
+        return sys.executable
+    console_executable = executable.with_name("python.exe")
+    if console_executable.is_file():
+        return str(console_executable)
+    return shutil.which("python.exe") or shutil.which("python") or sys.executable
 
 
 def _display_command(command_line: list[str]) -> str:
@@ -153,14 +166,14 @@ def _start_windows_helper(
                 {
                     "source": source,
                     "version": version,
-                    "python_executable": sys.executable,
+                    "python_executable": _console_python_executable(),
                     "wait_pids": list(dict.fromkeys(wait_pids)),
                 }
             ),
             encoding="utf-8",
         )
         helper_process = subprocess.Popen(
-            [sys.executable, "-I", str(helper_script), str(config_path)],
+            [_console_python_executable(), "-I", str(helper_script), str(config_path)],
             cwd=helper_dir,
             creationflags=getattr(subprocess, "CREATE_NEW_CONSOLE", 0x10),
             close_fds=True,

@@ -386,6 +386,55 @@ def test_windows_helper_start_failure_keeps_shelly_open_and_prints_command(
     assert not helper_dir.exists()
 
 
+@pytest.mark.parametrize(
+    ("source", "manager"),
+    [("npm", "npm.cmd"), ("pipx", "pipx")],
+)
+def test_background_overlay_update_uses_console_python_for_helper(
+    work, tmp_path, monkeypatch, source, manager
+):
+    monkeypatch.setattr(update_module.sys, "platform", "win32")
+    pythonw = tmp_path / "pythonw.exe"
+    pythonw.touch()
+    python = tmp_path / "python.exe"
+    python.touch()
+    monkeypatch.setattr(update_module.sys, "executable", str(pythonw))
+    monkeypatch.setattr(
+        update_module.shutil,
+        "which",
+        lambda command: manager if command == manager else None,
+    )
+    helper_dir = tmp_path / "helper"
+    monkeypatch.setattr(
+        update_module.tempfile,
+        "mkdtemp",
+        lambda **_kwargs: (helper_dir.mkdir(), str(helper_dir))[1],
+    )
+    calls = []
+
+    class HelperProcess:
+        def poll(self):
+            return None
+
+    monkeypatch.setattr(
+        update_module.subprocess,
+        "Popen",
+        lambda command, **kwargs: calls.append((command, kwargs)) or HelperProcess(),
+    )
+
+    result = update_module._do_install(source, "0.4.0")
+
+    assert result.ok and result.should_exit
+    assert calls[0][0][0] == str(python)
+    assert calls[0][1]["creationflags"] == getattr(
+        update_module.subprocess, "CREATE_NEW_CONSOLE", 0x10
+    )
+    config = json.loads(Path(calls[0][0][3]).read_text(encoding="utf-8"))
+    assert config["source"] == source
+    assert config["version"] == "0.4.0"
+    assert config["python_executable"] == str(python)
+
+
 @pytest.mark.parametrize("source,command", [("npm", "npm.cmd"), ("pipx", "pipx")])
 def test_windows_helper_blocks_if_another_shelly_is_running(
     work, source, command

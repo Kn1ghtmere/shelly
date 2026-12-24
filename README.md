@@ -104,9 +104,11 @@ The update source depends on how Shelly was installed: npm installs use npm
 releases, while pip and pipx installs use GitHub tags. If I'm running from a
 git checkout, I use `git pull`. On Windows, after I confirm, Shelly opens a
 helper window, closes itself, and installs the chosen version after its other
-processes have closed. The helper shows progress and stays open until I press a
-key. If it can't start or install the update, it prints the command I can run
-myself. I reopen Shelly when the helper says the update is done.
+processes have closed. This also works when I run the overlay in the
+background: it closes, and the helper window shows the install result. The
+helper shows progress and stays open until I press a key. If it can't start or
+install the update, it prints the command I can run myself. I reopen Shelly
+when the helper says the update is done.
 
 An update in a script still waits for my confirmation.
 
@@ -116,9 +118,25 @@ I can start the small command box with:
 
     shelly overlay
 
-Press Ctrl+Alt+Space to show or hide it, or Esc to hide it. Enter does nothing
-yet. Shelly tells me if another app already uses the hotkey. The overlay isn't
-supported on Linux or macOS yet.
+That runs in the current terminal. To let me close CMD while the overlay keeps
+running, I use:
+
+    shelly overlay start
+    shelly overlay stop
+
+`start` waits until Shelly has registered Ctrl+Alt+Space before it reports
+success. Shelly only allows one overlay at a time. Background errors go to
+`~/.shelly/overlay.log`; commands I type are not written to the log.
+
+Press Ctrl+Alt+Space to show or hide it, or Esc to hide it or cancel a
+question. Enter runs a command; results and questions appear below the box.
+Up and Down browse command history. Page Up and Page Down scroll a page; Ctrl+Up
+and Ctrl+Down scroll a few lines, and Ctrl+Home and Ctrl+End jump to either end.
+The box stays focused while I scroll, and it shows `PgDn for more` when there's
+more output below. A successful `open` hides the box, and `bye` closes the
+overlay. It keeps my current folder between commands. Shelly tells me if
+another app already uses the hotkey. The overlay isn't supported on Linux or
+macOS yet.
 
 ## Variables
 
