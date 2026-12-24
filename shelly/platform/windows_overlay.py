@@ -343,6 +343,30 @@ def place_overlay_window(
         raise PlatformError(f"I couldn't position the overlay window: {error}") from error
 
 
+def round_overlay_window(window: Any, width: int, height: int, radius: int) -> None:
+    """Clip a window to rounded corners. Cosmetic, so failures leave it square."""
+    if not sys.platform.startswith("win"):
+        return
+    try:
+        frame = int(window.frame(), 0)
+        gdi32 = ctypes.WinDLL("gdi32", use_last_error=True)
+        user32 = ctypes.WinDLL("user32", use_last_error=True)
+        create_region = gdi32.CreateRoundRectRgn
+        create_region.argtypes = [wintypes.INT] * 6
+        create_region.restype = wintypes.HANDLE
+        delete_object = gdi32.DeleteObject
+        delete_object.argtypes = [wintypes.HANDLE]
+        set_region = user32.SetWindowRgn
+        set_region.argtypes = [wintypes.HWND, wintypes.HANDLE, wintypes.BOOL]
+        set_region.restype = wintypes.INT
+        region = create_region(0, 0, width + 1, height + 1, radius * 2, radius * 2)
+        # Windows owns the region once it has been set.
+        if region and not set_region(frame, region, True):
+            delete_object(region)
+    except (AttributeError, OSError, ValueError, ctypes.ArgumentError):
+        return
+
+
 def _lock_path(config_dir: Path | None = None) -> Path:
     return (config_dir or _config_dir()) / "overlay.lock"
 

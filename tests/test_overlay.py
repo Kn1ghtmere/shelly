@@ -261,7 +261,8 @@ class FakeCanvas:
     def place_forget(self):
         pass
 
-    def lift(self):
+    def lift(self, tag_or_id):
+        # Like tkinter: on a Canvas, lift() raises an item and needs its id.
         pass
 
     def configure(self, **kwargs):
@@ -1663,7 +1664,7 @@ def test_overlay_box_surface_only_builds_once_per_open(monkeypatch):
     assert box_calls == screenshot_calls
     assert tk.root.canvas.image_count == 2
     assert any(
-        item["kind"] == "rectangle"
+        item["kind"] == "polygon"
         and item["options"].get("outline") == "#f4fbff"
         for item in tk.root.canvas.items.values()
     )
@@ -1723,10 +1724,10 @@ def test_box_panel_displays_and_scrolls_output_after_resizing(monkeypatch):
             for item in root.canvas.items.values()
             if item["kind"] == "text"
         }
-        assert "line 29" in text
-        assert "line 0" not in text
-        root.entry.bindings["<Prior>"](None)
-        assert "line 5" in {
+        assert "line 0" in text  # a new result starts at the top
+        assert "line 29" not in text
+        root.entry.bindings["<Next>"](None)
+        assert "line 0" not in {
             item["options"].get("text")
             for item in root.canvas.items.values()
             if item["kind"] == "text"
@@ -2466,3 +2467,9 @@ def test_overlay_shows_engine_errors_and_bye_closes_it():
     assert overlay.run_overlay(system, tk) == 0
     assert tk.root.quit_called
     assert tk.root.destroyed
+
+
+def test_rounding_corners_never_breaks_the_overlay(monkeypatch):
+    monkeypatch.setattr(windows_overlay.sys, "platform", "win32")
+    # A window without a native handle just stays square.
+    windows_overlay.round_overlay_window(object(), 600, 112, 28)

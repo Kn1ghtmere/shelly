@@ -17,6 +17,7 @@ _BOX_WIDTH = 600
 _BOX_HEIGHT = 112
 _OUTPUT_HEIGHT = 340
 _CARD_PADDING = 24
+_CORNER_RADIUS = 28
 _POLL_INTERVAL_MS = 20
 _PANEL_COLORS = {
     "card": "#1b1d22",
@@ -299,9 +300,21 @@ def run_overlay(
             foreground = _BOX_TEXT_COLORS[box_theme]
 
             if box_theme == "glass":
-                panel_canvas.create_rectangle(
-                    1, 1, width - 2, height - 2,
-                    outline="#f4fbff", width=1, tags=("panel-content",),
+                # A smoothed polygon that follows the rounded window edge.
+                left = top = 1
+                right, bottom_edge = width - 2, height - 2
+                r = _CORNER_RADIUS
+                panel_canvas.create_polygon(
+                    left + r, top, left + r, top, right - r, top, right - r, top,
+                    right, top, right, top + r, right, top + r,
+                    right, bottom_edge - r, right, bottom_edge - r,
+                    right, bottom_edge, right - r, bottom_edge,
+                    right - r, bottom_edge, left + r, bottom_edge,
+                    left + r, bottom_edge, left, bottom_edge,
+                    left, bottom_edge - r, left, bottom_edge - r,
+                    left, top + r, left, top + r, left, top,
+                    smooth=True, fill="", outline="#f4fbff", width=1,
+                    tags=("panel-content",),
                 )
 
             text = entry.get()
@@ -414,7 +427,7 @@ def run_overlay(
                         _OUTPUT_FONT,
                         foreground,
                     )
-                if max_offset:
+                if panel_scroll_offset < max_offset:
                     panel_canvas.create_text(
                         width - 18,
                         height - 16,
@@ -424,6 +437,7 @@ def run_overlay(
                         anchor="e",
                         tags=("panel-content",),
                     )
+                if max_offset:
                     track_top = output_top
                     track_height = bottom - output_top
                     thumb_height = max(
@@ -576,7 +590,6 @@ def run_overlay(
                 output_frame.place(x=0, y=0, width=1, height=1)
                 body.pack_configure(padx=0, pady=0)
                 panel_canvas.place(x=0, y=0, relwidth=1, relheight=1)
-                panel_canvas.lift()
                 panel_mode = True
             panel_surface = surface
             if panel_image_item is not None:
@@ -630,6 +643,9 @@ def run_overlay(
             y = top + (bottom - top - height) // 2
             windows_overlay.place_overlay_window(
                 window, x, y, _BOX_WIDTH, height
+            )
+            windows_overlay.round_overlay_window(
+                window, _BOX_WIDTH, height, _CORNER_RADIUS
             )
             if panel_mode and panel_image_item is not None:
                 panel_canvas.coords(
@@ -849,6 +865,7 @@ def run_overlay(
             nonlocal panel_scroll_offset
             if not show_output():
                 return
+            previous = output.get("1.0", "end-1c").rstrip("\n")
             output.configure(state="normal")
             output.mark_set("result_start", "end-1c")
             output.mark_gravity("result_start", "left")
@@ -860,7 +877,10 @@ def run_overlay(
             update_scroll_hint()
             entry.focus_set()
             if panel_mode:
-                panel_scroll_offset = len(output.get("1.0", "end-1c")) + 1
+                # Show the new result from its first line.
+                panel_scroll_offset = (
+                    len(wrap_panel_text(previous, _BOX_WIDTH - 56)) if previous else 0
+                )
                 render_panel()
 
         def settle_result(initial: Result) -> Result:
@@ -934,6 +954,27 @@ def run_overlay(
             finally:
                 events.put(("finished", None))
 
+        def clear_output() -> None:
+            # Back to just the command box.
+            nonlocal output_visible, panel_scroll_offset, overlay_error
+            output.configure(state="normal")
+            output.delete("1.0", "end")
+            output.configure(state="disabled")
+            panel_scroll_offset = 0
+            if not output_visible:
+                return
+            output_visible = False
+            if not panel_mode:
+                output_frame.pack_forget()
+            try:
+                position(_BOX_HEIGHT)
+            except PlatformError as error:
+                overlay_error = error
+                ui_root.quit()
+                return
+            if panel_mode:
+                render_panel()
+
         def submit(_event=None):
             nonlocal busy, pending_question, history_index
             if pending_question is not None:
@@ -955,6 +996,9 @@ def run_overlay(
             entry.delete(0, "end")
             if panel_mode:
                 render_panel()
+            if command.strip().casefold() in {"clear", "cls"}:
+                clear_output()
+                return "break"
             busy = True
             worker = threading.Thread(
                 target=run_command, args=(command,), name="shelly-overlay-command",
@@ -1019,7 +1063,7 @@ def run_overlay(
                 hide()
             return "break"
 
-        def poll_events() -> None:
+        def handle_events() -> None:
             nonlocal pending_question, busy, closing, overlay_error
             if listener.error is not None:
                 overlay_error = listener.error
@@ -1080,6 +1124,21 @@ def run_overlay(
                 ui_root.after(_POLL_INTERVAL_MS, poll_events)
             elif not busy:
                 ui_root.quit()
+
+        def poll_events() -> None:
+            # A drawing error must never end the loop: it also serves the
+            # hotkey and `overlay stop`.
+            try:
+                handle_events()
+            except Exception as error:
+                if background_token is None:
+                    print(f"Overlay error: {error}")
+                else:
+                    windows_overlay.log_overlay_error("Overlay UI callback failed", error)
+                try:
+                    hide()
+                finally:
+                    ui_root.after(_POLL_INTERVAL_MS, poll_events)
 
         entry.bind("<Return>", submit)
         entry.bind("<KeyRelease>", refresh_panel_input, add="+")
