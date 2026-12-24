@@ -5,6 +5,7 @@ import queue
 import threading
 from dataclasses import dataclass, field
 from types import ModuleType
+from typing import Any
 
 from .. import platform
 from ..core.engine import answer, run_chain
@@ -26,6 +27,13 @@ _PANEL_COLORS = {
 _THEME_COLORS = {
     name: _PANEL_COLORS for name in ("frosted", "mist", "dim")
 }
+_BOX_TEXT_COLORS = {
+    "glass": "#ffffff",
+    "smoke": "#f2f3f5",
+    "pearl": "#ffffff",
+}
+_INPUT_FONT = ("Segoe UI", 15)
+_OUTPUT_FONT = ("Segoe UI", 10)
 _IMAGING_INSTALL_HINT = (
     "To enable image themes, npm installs can run 'py -3 -m pip install Pillow' "
     "(or 'python -m pip install Pillow'); "
@@ -47,6 +55,13 @@ _OverlayPayload = _PendingQuestion | str | None
 def _backdrop_fallback_message(theme: str, reason: str) -> str:
     return (
         f"{theme.title()} theme unavailable ({reason}); using dim. "
+        f"{_IMAGING_INSTALL_HINT}"
+    )
+
+
+def _box_fallback_message(theme: str, reason: str) -> str:
+    return (
+        f"{theme.title()} box unavailable ({reason}); using solid smoke. "
         f"{_IMAGING_INSTALL_HINT}"
     )
 
@@ -96,6 +111,7 @@ def run_overlay(
 
         image_modules = windows_overlay.load_overlay_imaging()
         theme = windows_overlay.get_overlay_theme()
+        box_theme = windows_overlay.get_overlay_box_theme()
         ui_root = tk.Tk()
         root = ui_root
         ui_root.withdraw()
@@ -121,7 +137,7 @@ def run_overlay(
         body.pack(fill="both", expand=True, padx=_CARD_PADDING, pady=_CARD_PADDING)
         entry = tk.Entry(
             body,
-            font=("Segoe UI", 15),
+            font=_INPUT_FONT,
             bg=palette["entry"],
             fg=palette["text"],
             insertbackground=palette["text"],
@@ -149,7 +165,7 @@ def run_overlay(
             fg=palette["text"],
             insertbackground=palette["text"],
             selectbackground="#49688d",
-            font=("Segoe UI", 10),
+            font=_OUTPUT_FONT,
             relief="flat",
             borderwidth=0,
             highlightthickness=0,
@@ -186,6 +202,18 @@ def run_overlay(
         open_results_lock = threading.Lock()
         backdrop_image = None
         imaging_warning_sent = False
+        box_warning_sent = False
+        panel_canvas: Any | None = None
+        panel_mode = False
+        panel_surface = None
+        panel_image_item = None
+        panel_scroll_offset = 0
+        panel_entry_start = 0
+        panel_output_source: str | None = None
+        panel_output_lines: list[str] = []
+        panel_select_anchor: int | None = None
+        panel_selecting = False
+        panel_scroll_dragging = False
 
         def update_scroll_hint(_first=None, last=None) -> None:
             if last is None:
@@ -217,6 +245,374 @@ def run_overlay(
             )
             hint.configure(bg=palette["card"], fg=palette["muted"])
 
+        def measure_panel_text(text: str, font: tuple[str, int]) -> int:
+            if not text:
+                return 0
+            item = panel_canvas.create_text(
+                0, 0, text=text, font=font, anchor="nw", tags=("panel-measure",)
+            )
+            bounds = panel_canvas.bbox(item)
+            panel_canvas.delete(item)
+            return 0 if bounds is None else bounds[2] - bounds[0]
+
+        def wrap_panel_text(text: str, width: int) -> list[str]:
+            lines: list[str] = []
+            for paragraph in text.splitlines() or [""]:
+                if not paragraph:
+                    lines.append("")
+                    continue
+                remaining = paragraph
+                while measure_panel_text(remaining, _OUTPUT_FONT) > width:
+                    low, high = 1, len(remaining)
+                    while low < high:
+                        middle = (low + high + 1) // 2
+                        if measure_panel_text(
+                            remaining[:middle], _OUTPUT_FONT
+                        ) <= width:
+                            low = middle
+                        else:
+                            high = middle - 1
+                    split_at = low
+                    boundary = remaining.rfind(" ", 0, split_at + 1)
+                    if boundary > 0:
+                        split_at = boundary
+                    lines.append(remaining[:split_at])
+                    remaining = remaining[split_at:].lstrip()
+                lines.append(remaining)
+            return lines
+
+        def current_panel_output_lines() -> list[str]:
+            nonlocal panel_output_source, panel_output_lines
+            content = output.get("1.0", "end-1c")
+            if content != panel_output_source:
+                panel_output_source = content
+                panel_output_lines = wrap_panel_text(content, _BOX_WIDTH - 56)
+            return panel_output_lines
+
+        def render_panel() -> None:
+            nonlocal panel_scroll_offset, panel_entry_start
+            if not panel_mode or panel_canvas is None:
+                return
+            panel_canvas.delete("panel-content")
+            width = _BOX_WIDTH
+            height = _OUTPUT_HEIGHT if output_visible else _BOX_HEIGHT
+            foreground = _BOX_TEXT_COLORS[box_theme]
+
+            if box_theme == "glass":
+                panel_canvas.create_rectangle(
+                    1, 1, width - 2, height - 2,
+                    outline="#f4fbff", width=1, tags=("panel-content",),
+                )
+
+            text = entry.get()
+            selected = entry.selection_present()
+            if selected:
+                raw_selection_start = entry.index("sel.first")
+                raw_selection_end = entry.index("sel.last")
+            else:
+                raw_selection_start = raw_selection_end = entry.index("insert")
+
+            input_x, input_y = 24, 22
+            input_width = width - 48
+            cursor_index = entry.index("insert")
+            panel_entry_start = min(panel_entry_start, cursor_index)
+            if measure_panel_text(
+                text[panel_entry_start:cursor_index], _INPUT_FONT
+            ) > input_width - 16:
+                low, high = panel_entry_start, cursor_index
+                while low < high:
+                    middle = (low + high) // 2
+                    if measure_panel_text(
+                        text[middle:cursor_index], _INPUT_FONT
+                    ) <= input_width - 16:
+                        high = middle
+                    else:
+                        low = middle + 1
+                panel_entry_start = low
+            while panel_entry_start > 0 and measure_panel_text(
+                text[panel_entry_start - 1:cursor_index], _INPUT_FONT
+            ) <= input_width - 16:
+                panel_entry_start -= 1
+            panel_entry_end = panel_entry_start
+            while (
+                panel_entry_end < len(text)
+                and measure_panel_text(
+                    text[panel_entry_start:panel_entry_end + 1], _INPUT_FONT
+                ) <= input_width
+            ):
+                panel_entry_end += 1
+            visible_text = text[panel_entry_start:panel_entry_end]
+            selection_start = max(
+                0, min(len(visible_text), raw_selection_start - panel_entry_start)
+            )
+            selection_end = max(
+                selection_start,
+                min(len(visible_text), raw_selection_end - panel_entry_start),
+            )
+            before = visible_text[:selection_start]
+            selected_text = visible_text[selection_start:selection_end]
+            after = visible_text[selection_end:]
+            before_width = measure_panel_text(before, _INPUT_FONT)
+            selected_width = measure_panel_text(selected_text, _INPUT_FONT)
+            if selected:
+                panel_canvas.create_rectangle(
+                    input_x + before_width,
+                    input_y,
+                    input_x + before_width + selected_width,
+                    input_y + 27,
+                    fill="#49688d",
+                    outline="",
+                    tags=("panel-content",),
+                )
+            cursor_x = input_x + measure_panel_text(
+                visible_text[:max(0, cursor_index - panel_entry_start)],
+                _INPUT_FONT,
+            )
+            if before:
+                draw_panel_text(before, input_x, input_y, _INPUT_FONT, foreground)
+            if selected_text:
+                draw_panel_text(
+                    selected_text,
+                    input_x + before_width,
+                    input_y,
+                    _INPUT_FONT,
+                    "#ffffff",
+                )
+            if after:
+                draw_panel_text(
+                    after,
+                    input_x + before_width + selected_width,
+                    input_y,
+                    _INPUT_FONT,
+                    foreground,
+                )
+            if not text:
+                cursor_x = input_x
+            panel_canvas.create_line(
+                cursor_x, input_y + 1, cursor_x, input_y + 25,
+                fill=foreground, width=1, tags=("panel-content",),
+            )
+
+            if output_visible:
+                lines = current_panel_output_lines()
+                output_top = 76
+                line_height = 18
+                bottom = height - 30
+                visible_lines = max(1, (bottom - output_top) // line_height)
+                max_offset = max(0, len(lines) - visible_lines)
+                panel_scroll_offset = max(
+                    0, min(panel_scroll_offset, max_offset)
+                )
+                shown = lines[
+                    panel_scroll_offset:panel_scroll_offset + visible_lines
+                ]
+                for index, line in enumerate(shown):
+                    draw_panel_text(
+                        line,
+                        24,
+                        output_top + index * line_height,
+                        _OUTPUT_FONT,
+                        foreground,
+                    )
+                if max_offset:
+                    panel_canvas.create_text(
+                        width - 18,
+                        height - 16,
+                        text="PgDn for more",
+                        font=("Segoe UI", 9),
+                        fill="#d7dce3",
+                        anchor="e",
+                        tags=("panel-content",),
+                    )
+                    track_top = output_top
+                    track_height = bottom - output_top
+                    thumb_height = max(
+                        16,
+                        int(track_height * visible_lines / len(lines)),
+                    )
+                    thumb_y = track_top + int(
+                        (track_height - thumb_height)
+                        * panel_scroll_offset / max_offset
+                    )
+                    panel_canvas.create_rectangle(
+                        width - 7, thumb_y, width - 4, thumb_y + thumb_height,
+                        fill="#d7dce3", outline="",
+                        tags=("panel-content",),
+                    )
+
+        def draw_panel_text(
+            text: str,
+            x: int,
+            y: int,
+            font: tuple[str, int],
+            foreground: str,
+        ) -> None:
+            if box_theme == "pearl":
+                for offset, color in (
+                    ((1, 1), "#20242a"),
+                    ((2, 2), "#343a43"),
+                ):
+                    panel_canvas.create_text(
+                        x + offset[0], y + offset[1], text=text, font=font,
+                        fill=color, anchor="nw", tags=("panel-content",),
+                    )
+            elif box_theme == "glass":
+                panel_canvas.create_text(
+                    x + 1, y + 1, text=text, font=font,
+                    fill="#20242a", anchor="nw", tags=("panel-content",),
+                )
+            panel_canvas.create_text(
+                x, y, text=text, font=font, fill=foreground, anchor="nw",
+                tags=("panel-content",),
+            )
+
+        def panel_input_index(x: int) -> int:
+            text = entry.get()
+            relative_x = max(0, x - 24)
+            visible_text = text[panel_entry_start:]
+            for index in range(len(visible_text) + 1):
+                if measure_panel_text(
+                    visible_text[:index], _INPUT_FONT
+                ) >= relative_x:
+                    return panel_entry_start + index
+            return min(
+                len(text),
+                panel_entry_start + len(visible_text),
+            )
+
+        def on_panel_click(event):
+            nonlocal panel_select_anchor, panel_selecting, panel_scroll_dragging
+            if event.y < 55:
+                entry.focus_set()
+                index = panel_input_index(event.x)
+                entry.icursor(index)
+                entry.selection_range(index, index)
+                panel_select_anchor = index
+                panel_selecting = True
+                render_panel()
+                return "break"
+            if output_visible and event.x >= _BOX_WIDTH - 16:
+                panel_scroll_dragging = True
+                scroll_panel_to_y(event.y)
+                return "break"
+            return None
+
+        def on_panel_drag(event):
+            if panel_scroll_dragging:
+                scroll_panel_to_y(event.y)
+                return "break"
+            if panel_selecting and panel_select_anchor is not None:
+                index = panel_input_index(event.x)
+                entry.selection_range(
+                    min(panel_select_anchor, index),
+                    max(panel_select_anchor, index),
+                )
+                entry.icursor(index)
+                render_panel()
+                return "break"
+            return None
+
+        def on_panel_release(_event):
+            nonlocal panel_selecting, panel_scroll_dragging
+            panel_selecting = False
+            panel_scroll_dragging = False
+            return None
+
+        def scroll_panel(amount: int) -> str:
+            nonlocal panel_scroll_offset
+            if not panel_mode or not output_visible:
+                return "break"
+            lines = current_panel_output_lines()
+            visible_lines = max(1, (_OUTPUT_HEIGHT - 30 - 76) // 18)
+            max_offset = max(0, len(lines) - visible_lines)
+            panel_scroll_offset = max(
+                0, min(panel_scroll_offset + amount, max_offset)
+            )
+            render_panel()
+            return "break"
+
+        def scroll_panel_to_y(y: int) -> None:
+            nonlocal panel_scroll_offset
+            if not output_visible:
+                return
+            lines = current_panel_output_lines()
+            visible_lines = max(1, (_OUTPUT_HEIGHT - 106) // 18)
+            max_offset = max(0, len(lines) - visible_lines)
+            track_top = 76
+            track_height = _OUTPUT_HEIGHT - 30 - track_top
+            fraction = min(
+                1.0, max(0.0, (y - track_top) / max(1, track_height))
+            )
+            panel_scroll_offset = round(fraction * max_offset)
+            render_panel()
+
+        def ensure_panel_canvas() -> None:
+            nonlocal panel_canvas
+            if panel_canvas is not None:
+                return
+            panel_canvas = tk.Canvas(
+                body,
+                bg=palette["card"],
+                bd=0,
+                highlightthickness=0,
+            )
+            panel_canvas.bind("<Button-1>", on_panel_click)
+            panel_canvas.bind("<B1-Motion>", on_panel_drag)
+            panel_canvas.bind("<ButtonRelease-1>", on_panel_release)
+            panel_canvas.bind(
+                "<MouseWheel>",
+                lambda event: scroll_panel(-1 if event.delta > 0 else 1),
+            )
+            panel_canvas.bind("<Button-4>", lambda _event: scroll_panel(-1))
+            panel_canvas.bind("<Button-5>", lambda _event: scroll_panel(1))
+
+        def activate_panel(surface, height: int) -> None:
+            nonlocal panel_mode, panel_surface, panel_image_item
+            ensure_panel_canvas()
+            if not panel_mode:
+                entry.pack_forget()
+                entry.place(x=0, y=0, width=1, height=1)
+                output_frame.pack_forget()
+                output_frame.place(x=0, y=0, width=1, height=1)
+                body.pack_configure(padx=0, pady=0)
+                panel_canvas.place(x=0, y=0, relwidth=1, relheight=1)
+                panel_canvas.lift()
+                panel_mode = True
+            panel_surface = surface
+            if panel_image_item is not None:
+                panel_canvas.delete(panel_image_item)
+            panel_image_item = panel_canvas.create_image(
+                0, 0, image=panel_surface, anchor="nw", tags=("panel-image",)
+            )
+            panel_canvas.tag_lower(panel_image_item)
+            panel_canvas.coords(
+                panel_image_item, 0, -(max(0, _OUTPUT_HEIGHT - height) // 2)
+            )
+            render_panel()
+
+        def deactivate_panel() -> None:
+            nonlocal panel_mode, panel_surface, panel_image_item
+            if not panel_mode:
+                return
+            panel_canvas.place_forget()
+            panel_canvas.delete("panel-image")
+            panel_canvas.delete("panel-content")
+            panel_image_item = None
+            panel_surface = None
+            entry.place_forget()
+            entry.pack(fill="both", expand=True, padx=10, pady=8)
+            output_frame.place_forget()
+            if output_visible:
+                output_frame.pack(
+                    fill="both", expand=True, padx=12, pady=(0, 10)
+                )
+            body.pack_configure(padx=_CARD_PADDING, pady=_CARD_PADDING)
+            panel_mode = False
+
+        def refresh_panel_input(_event=None) -> None:
+            if panel_mode:
+                ui_root.after_idle(render_panel)
+
         def position(
             height: int,
             work_area: tuple[int, int, int, int] | None = None,
@@ -235,13 +631,24 @@ def run_overlay(
             windows_overlay.place_overlay_window(
                 window, x, y, _BOX_WIDTH, height
             )
+            if panel_mode and panel_image_item is not None:
+                panel_canvas.coords(
+                    panel_image_item,
+                    0,
+                    -(max(0, _OUTPUT_HEIGHT - height) // 2),
+                )
 
         def hide() -> None:
             nonlocal visible, backdrop_image, active_work_area
+            nonlocal panel_surface, panel_image_item
             window.withdraw()
             backdrop.withdraw()
             backdrop_label.configure(image="")
             backdrop_image = None
+            if panel_canvas is not None:
+                panel_canvas.delete("panel-image")
+                panel_image_item = None
+                panel_surface = None
             active_work_area = None
             visible = False
 
@@ -261,11 +668,12 @@ def run_overlay(
             return "break"
 
         def reveal() -> bool:
-            nonlocal visible, overlay_error, backdrop_image
-            nonlocal imaging_warning_sent, image_modules
+            nonlocal visible, overlay_error, backdrop_image, box_theme
+            nonlocal imaging_warning_sent, box_warning_sent, image_modules
             if not visible:
                 try:
                     theme = windows_overlay.get_overlay_theme()
+                    box_theme = windows_overlay.get_overlay_box_theme()
                     apply_theme(theme)
                     pointer_x, pointer_y = (
                         ui_root.winfo_pointerx(),
@@ -273,10 +681,8 @@ def run_overlay(
                     )
                     bounds = system.overlay_monitor_bounds(pointer_x, pointer_y)
                     work_area = system.overlay_work_area(pointer_x, pointer_y)
-                    position(
-                        _OUTPUT_HEIGHT if output_visible else _BOX_HEIGHT,
-                        work_area,
-                    )
+                    height = _OUTPUT_HEIGHT if output_visible else _BOX_HEIGHT
+                    position(height, work_area)
                     left, top, right, bottom = bounds
                     windows_overlay.place_overlay_window(
                         backdrop,
@@ -288,9 +694,31 @@ def run_overlay(
                     backdrop_label.configure(image="")
                     backdrop_image = None
                     warning = None
+                    box_warning = None
+                    if theme in {"frosted", "mist"} and image_modules is None:
+                        image_modules = windows_overlay.load_overlay_imaging()
+
+                    screenshot = None
+                    screenshot_error = (
+                        "screen capture unavailable"
+                        if image_modules is not None
+                        else "Pillow isn't installed"
+                    )
+                    if image_modules is not None:
+                        try:
+                            screenshot = windows_overlay.capture_overlay_screenshot(
+                                image_modules, bounds
+                            )
+                        except (
+                            OSError,
+                            RuntimeError,
+                            TypeError,
+                            ValueError,
+                            tk.TclError,
+                        ) as error:
+                            screenshot_error = str(error)
+
                     if theme in {"frosted", "mist"}:
-                        if image_modules is None:
-                            image_modules = windows_overlay.load_overlay_imaging()
                         if image_modules is None:
                             warning = _backdrop_fallback_message(
                                 theme, "Pillow isn't installed"
@@ -302,6 +730,7 @@ def run_overlay(
                                     bounds,
                                     master=ui_root,
                                     theme=theme,
+                                    screenshot=screenshot,
                                 )
                                 backdrop_label.configure(image=photo)
                             except (
@@ -316,6 +745,52 @@ def run_overlay(
                                 )
                             else:
                                 backdrop_image = photo
+
+                    box_surface = None
+                    if screenshot is not None and image_modules is not None:
+                        work_left, work_top, work_right, work_bottom = work_area
+                        box_left = work_left + (
+                            work_right - work_left - _BOX_WIDTH
+                        ) // 2
+                        box_top = work_top + (
+                            work_bottom - work_top - _OUTPUT_HEIGHT
+                        ) // 2
+                        try:
+                            box_surface = windows_overlay.capture_overlay_box_image(
+                                image_modules,
+                                screenshot,
+                                bounds,
+                                (
+                                    box_left,
+                                    box_top,
+                                    box_left + _BOX_WIDTH,
+                                    box_top + _OUTPUT_HEIGHT,
+                                ),
+                                master=ui_root,
+                                theme=box_theme,
+                            )
+                        except (
+                            OSError,
+                            RuntimeError,
+                            TypeError,
+                            ValueError,
+                            tk.TclError,
+                        ) as error:
+                            screenshot_error = str(error)
+                    if box_surface is None:
+                        deactivate_panel()
+                        if box_theme in {"glass", "pearl"}:
+                            reason = (
+                                screenshot_error
+                                if image_modules is not None
+                                else "Pillow isn't installed"
+                            )
+                            box_warning = _box_fallback_message(
+                                box_theme, reason
+                            )
+                    else:
+                        activate_panel(box_surface, height)
+
                     if warning is not None:
                         apply_theme("dim")
                         backdrop.configure(bg="#000000")
@@ -328,6 +803,9 @@ def run_overlay(
                         backdrop.attributes("-alpha", 0.31)
                     else:
                         backdrop.attributes("-alpha", 1.0)
+                    if box_warning is not None and not box_warning_sent:
+                        events.put(("message", box_warning))
+                        box_warning_sent = True
                     backdrop.deiconify()
                     backdrop.lift()
                 except PlatformError as error:
@@ -351,9 +829,10 @@ def run_overlay(
         def show_output() -> bool:
             nonlocal output_visible, overlay_error
             if not output_visible:
-                output_frame.pack(
-                    fill="both", expand=True, padx=12, pady=(0, 10)
-                )
+                if not panel_mode:
+                    output_frame.pack(
+                        fill="both", expand=True, padx=12, pady=(0, 10)
+                    )
                 output_visible = True
             if visible:
                 try:
@@ -362,9 +841,12 @@ def run_overlay(
                     overlay_error = error
                     ui_root.quit()
                     return False
+            if panel_mode:
+                render_panel()
             return True
 
         def append_output(message: str) -> None:
+            nonlocal panel_scroll_offset
             if not show_output():
                 return
             output.configure(state="normal")
@@ -377,6 +859,9 @@ def run_overlay(
             window.update_idletasks()
             update_scroll_hint()
             entry.focus_set()
+            if panel_mode:
+                panel_scroll_offset = len(output.get("1.0", "end-1c")) + 1
+                render_panel()
 
         def settle_result(initial: Result) -> Result:
             with open_results_lock:
@@ -421,9 +906,9 @@ def run_overlay(
                 intent.verb == "overlay"
                 and result.ok
                 and len(intent.args) == 2
-                and intent.args[0].casefold() == "theme"
+                and intent.args[0].casefold() in {"theme", "box"}
             ):
-                events.put(("theme_changed", None))
+                events.put(("appearance_changed", None))
                 return
             if intent.verb != "open":
                 return
@@ -456,6 +941,8 @@ def run_overlay(
                 pending_question = None
                 question.reply = entry.get()
                 entry.delete(0, "end")
+                if panel_mode:
+                    render_panel()
                 question.ready.set()
                 return "break"
             if busy:
@@ -466,6 +953,8 @@ def run_overlay(
             history.append(command)
             history_index = len(history)
             entry.delete(0, "end")
+            if panel_mode:
+                render_panel()
             busy = True
             worker = threading.Thread(
                 target=run_command, args=(command,), name="shelly-overlay-command",
@@ -487,13 +976,32 @@ def run_overlay(
             if history_index < len(history):
                 entry.insert("end", history[history_index])
             entry.icursor("end")
+            if panel_mode:
+                render_panel()
             return "break"
 
         def scroll_output(amount: int, unit: str):
+            if panel_mode:
+                return scroll_panel(
+                    amount * (
+                        max(1, (_OUTPUT_HEIGHT - 106) // 18)
+                        if unit == "pages"
+                        else 1
+                    )
+                )
             output.yview_scroll(amount, unit)
             return "break"
 
         def scroll_to(fraction: float):
+            nonlocal panel_scroll_offset
+            if panel_mode:
+                lines = current_panel_output_lines()
+                visible_lines = max(1, (_OUTPUT_HEIGHT - 106) // 18)
+                panel_scroll_offset = round(
+                    fraction * max(0, len(lines) - visible_lines)
+                )
+                render_panel()
+                return "break"
             output.yview_moveto(fraction)
             return "break"
 
@@ -504,6 +1012,8 @@ def run_overlay(
                 pending_question = None
                 question.cancelled = True
                 entry.delete(0, "end")
+                if panel_mode:
+                    render_panel()
                 question.ready.set()
             else:
                 hide()
@@ -531,7 +1041,7 @@ def run_overlay(
                     toggle()
                 elif name == "opened":
                     hide()
-                elif name == "theme_changed":
+                elif name == "appearance_changed":
                     hide()
                     ui_root.update_idletasks()
                     reveal()
@@ -572,6 +1082,10 @@ def run_overlay(
                 ui_root.quit()
 
         entry.bind("<Return>", submit)
+        entry.bind("<KeyRelease>", refresh_panel_input, add="+")
+        entry.bind("<<Paste>>", refresh_panel_input, add="+")
+        entry.bind("<<Cut>>", refresh_panel_input, add="+")
+        entry.bind("<<Clear>>", refresh_panel_input, add="+")
         entry.bind("<Up>", lambda _event: browse_history(-1))
         entry.bind("<Down>", lambda _event: browse_history(1))
         entry.bind("<Prior>", lambda _event: scroll_output(-1, "pages"))

@@ -18,6 +18,9 @@ from shelly.ui import overlay
 from shelly.ui import terminal
 
 _get_overlay_theme = windows_overlay.get_overlay_theme
+_get_overlay_box_theme = windows_overlay.get_overlay_box_theme
+_capture_overlay_screenshot = windows_overlay.capture_overlay_screenshot
+_capture_overlay_box_image = windows_overlay.capture_overlay_box_image
 _enable_per_monitor_dpi_awareness = windows_overlay.enable_per_monitor_dpi_awareness
 _place_overlay_window = windows_overlay.place_overlay_window
 
@@ -27,6 +30,17 @@ def fake_overlay_runtime(monkeypatch):
     monkeypatch.setattr(windows_overlay, "enable_per_monitor_dpi_awareness", lambda: None)
     monkeypatch.setattr(windows_overlay, "load_overlay_imaging", lambda: None)
     monkeypatch.setattr(windows_overlay, "get_overlay_theme", lambda *_args: "dim")
+    monkeypatch.setattr(
+        windows_overlay, "get_overlay_box_theme", lambda *_args: "smoke"
+    )
+    monkeypatch.setattr(
+        windows_overlay, "capture_overlay_screenshot", lambda *_args: None
+    )
+    monkeypatch.setattr(
+        windows_overlay,
+        "capture_overlay_box_image",
+        lambda *_args, **_kwargs: None,
+    )
     monkeypatch.setattr(
         windows_overlay,
         "place_overlay_window",
@@ -139,6 +153,15 @@ class FakeEntry:
     def pack(self, **kwargs):
         self.pack_options = kwargs
 
+    def pack_forget(self):
+        pass
+
+    def place(self, **kwargs):
+        self.place_options = kwargs
+
+    def place_forget(self):
+        pass
+
     def configure(self, **kwargs):
         self.options.update(kwargs)
 
@@ -146,7 +169,7 @@ class FakeEntry:
         self.focus_count += 1
         self.window.winfo_toplevel().current_focus = self
 
-    def bind(self, event, callback):
+    def bind(self, event, callback, add=None):
         self.bindings[event] = callback
 
     def get(self):
@@ -158,11 +181,33 @@ class FakeEntry:
     def insert(self, index, value):
         if index == "end":
             self.value += value
+            self.cursor = len(self.value)
         else:
             self.value = value + self.value
+            self.cursor = len(value)
 
     def icursor(self, index):
-        self.cursor = index
+        self.cursor = len(self.value) if index == "end" else int(index)
+
+    def index(self, index):
+        if index == "insert":
+            return getattr(self, "cursor", len(self.value))
+        if index == "sel.first":
+            return self.selection[0]
+        if index == "sel.last":
+            return self.selection[1]
+        return int(index)
+
+    def selection_present(self):
+        return getattr(self, "selection", (0, 0))[0] != getattr(
+            self, "selection", (0, 0)
+        )[1]
+
+    def selection_range(self, first, last):
+        self.selection = (int(first), int(last))
+
+    def selection_clear(self):
+        self.selection = (0, 0)
 
     def winfo_toplevel(self):
         return self.window.winfo_toplevel()
@@ -179,6 +224,18 @@ class FakeFrame:
         self.packed = True
         self.pack_options = kwargs
 
+    def pack_forget(self):
+        self.packed = False
+
+    def pack_configure(self, **kwargs):
+        self.pack_options.update(kwargs)
+
+    def place(self, **kwargs):
+        self.place_options = kwargs
+
+    def place_forget(self):
+        pass
+
     def configure(self, **kwargs):
         self.options.update(kwargs)
 
@@ -190,29 +247,96 @@ class FakeCanvas:
         self.options = kwargs
         self.polygons = []
         self.window_options = {}
+        self.items = {}
+        self.bindings = {}
+        self.next_item = 1
+        self.image_count = 0
 
     def pack(self, **_kwargs):
+        pass
+
+    def place(self, **kwargs):
+        self.place_options = kwargs
+
+    def place_forget(self):
+        pass
+
+    def lift(self):
         pass
 
     def configure(self, **kwargs):
         self.options.update(kwargs)
 
-    def delete(self, _tag):
+    def bind(self, event, callback):
+        self.bindings[event] = callback
+
+    def delete(self, target):
         self.polygons.clear()
+        if isinstance(target, int):
+            self.items.pop(target, None)
+        elif target == "all":
+            self.items.clear()
+        else:
+            self.items = {
+                item_id: item
+                for item_id, item in self.items.items()
+                if target not in item["tags"]
+            }
 
     def create_polygon(self, *points, **kwargs):
         self.polygons.append((points, kwargs))
+        return self._create("polygon", points, kwargs)
+
+    def create_image(self, x, y, **kwargs):
+        self.image_count += 1
+        return self._create("image", (x, y), kwargs)
+
+    def create_text(self, x, y, **kwargs):
+        return self._create("text", (x, y), kwargs)
+
+    def create_line(self, *points, **kwargs):
+        return self._create("line", points, kwargs)
+
+    def create_rectangle(self, *points, **kwargs):
+        return self._create("rectangle", points, kwargs)
+
+    def _create(self, kind, coords, options):
+        item_id = self.next_item
+        self.next_item += 1
+        self.items[item_id] = {
+            "kind": kind,
+            "coords": tuple(coords),
+            "options": options,
+            "tags": options.get("tags", ()),
+        }
+        return item_id
 
     def create_window(self, *_args, **kwargs):
         self.window_options = kwargs
         return 1
 
-    def coords(self, *_args):
-        pass
+    def coords(self, item_id, *coords):
+        if coords and item_id in self.items:
+            self.items[item_id]["coords"] = tuple(coords)
+        return self.items.get(item_id, {}).get("coords", ())
 
     def itemconfigure(self, _item, **kwargs):
         self.window_options.update(kwargs)
 
+    def tag_lower(self, _item):
+        pass
+
+    def bbox(self, item_id):
+        item = self.items.get(item_id)
+        if item is None or item["kind"] != "text":
+            return None
+        text = item["options"].get("text", "")
+        font = item["options"].get("font", ("Segoe UI", 10))
+        size = font[1] if isinstance(font, tuple) else 10
+        width = len(text) * (size * 0.6)
+        height = size * 1.4
+        x, y = item["coords"]
+        return int(x), int(y), int(x + width + 1), int(y + height + 1)
 class FakeText:
     def __init__(self, parent, **kwargs):
         self.parent = parent
@@ -234,12 +358,24 @@ class FakeText:
     def pack(self, **_kwargs):
         pass
 
+    def pack_forget(self):
+        pass
+
+    def place(self, **_kwargs):
+        pass
+
+    def place_forget(self):
+        pass
+
     def insert(self, _index, value):
         self.content += value
         if len(self.content) > 100:
             self.fraction = (0.0, 0.5)
         if self.y_scroll_command is not None:
             self.y_scroll_command(*self.fraction)
+
+    def get(self, _start, _end):
+        return self.content[:-1] if self.content.endswith("\n") else self.content
 
     def see(self, index):
         self.see_calls.append(index)
@@ -1007,6 +1143,26 @@ def test_overlay_theme_defaults_and_persists(monkeypatch, tmp_path):
         assert _get_overlay_theme(tmp_path) == "mist"
 
 
+def test_overlay_box_theme_defaults_and_persists_separately(monkeypatch, tmp_path):
+    monkeypatch.setattr(windows_overlay.sys, "platform", "win32")
+
+    assert _get_overlay_box_theme(tmp_path) == "smoke"
+    assert windows_overlay.set_overlay_theme("mist", tmp_path)[0]
+
+    ok, message = windows_overlay.set_overlay_box_theme("GLASS", tmp_path)
+
+    assert ok
+    assert message == "Overlay box theme set to glass."
+    assert _get_overlay_box_theme(tmp_path) == "glass"
+    assert _get_overlay_theme(tmp_path) == "mist"
+
+    ok, message = windows_overlay.set_overlay_box_theme("rain", tmp_path)
+
+    assert not ok
+    assert all(name in message for name in ("glass", "smoke", "pearl"))
+    assert _get_overlay_box_theme(tmp_path) == "glass"
+
+
 def test_interactive_shell_overlay_theme_command(monkeypatch, tmp_path):
     monkeypatch.setattr(windows_overlay.sys, "platform", "win32")
     monkeypatch.setattr(windows_overlay, "_config_dir", lambda: tmp_path)
@@ -1037,6 +1193,38 @@ def test_terminal_overlay_theme_command(monkeypatch, capsys, theme):
 
     assert calls == [theme]
     assert capsys.readouterr().out.strip() == f"theme {theme}"
+
+
+@pytest.mark.parametrize("box_theme", ("glass", "smoke", "pearl"))
+def test_terminal_overlay_box_command(monkeypatch, capsys, box_theme):
+    calls = []
+    monkeypatch.setattr(
+        windows_overlay,
+        "set_overlay_box_theme",
+        lambda selected: calls.append(selected) or (True, f"box {selected}"),
+    )
+
+    assert terminal.main(["overlay", "box", box_theme.upper()]) == 0
+
+    assert calls == [box_theme]
+    assert capsys.readouterr().out.strip() == f"box {box_theme}"
+
+
+def test_interactive_shell_overlay_box_command(monkeypatch, tmp_path):
+    monkeypatch.setattr(windows_overlay.sys, "platform", "win32")
+    monkeypatch.setattr(windows_overlay, "_config_dir", lambda: tmp_path)
+
+    result = run_line("overlay box pearl")
+
+    assert result is not None and result.ok
+    assert result.message == "Overlay box theme set to pearl."
+    assert _get_overlay_box_theme(tmp_path) == "pearl"
+
+    result = run_line("overlay box rain")
+
+    assert result is not None and not result.ok
+    assert all(name in result.message for name in ("glass", "smoke", "pearl"))
+    assert _get_overlay_box_theme(tmp_path) == "pearl"
 
 
 def test_overlay_theme_command_reopens_after_hiding_and_keeps_state(
@@ -1161,8 +1349,414 @@ def test_invalid_overlay_theme_does_not_hide_or_reopen(monkeypatch, tmp_path):
     assert _get_overlay_theme(config_dir) == "frosted"
 
 
+def test_overlay_box_command_reopens_with_new_box_and_focus(
+    monkeypatch, tmp_path
+):
+    system = FakeOverlayPlatform()
+    config_dir = tmp_path / "config"
+    screenshot_themes = []
+    box_themes = []
+    monkeypatch.setattr(windows_overlay.sys, "platform", "win32")
+    monkeypatch.setattr(windows_overlay, "_config_dir", lambda: config_dir)
+    monkeypatch.setattr(windows_overlay, "get_overlay_theme", lambda: "dim")
+    monkeypatch.setattr(
+        windows_overlay,
+        "get_overlay_box_theme",
+        lambda: _get_overlay_box_theme(config_dir),
+    )
+    monkeypatch.setattr(
+        windows_overlay, "load_overlay_imaging", lambda: (object(),) * 5
+    )
+
+    def capture_screenshot(_imaging, bounds):
+        screenshot_themes.append(bounds)
+        if len(screenshot_themes) == 2:
+            assert not tk.root.window.visible
+            assert not tk.root.backdrop.visible
+            assert tk.root.idle_update_count > 0
+        return object()
+
+    def capture_box(_imaging, screenshot, _bounds, box_bounds, *, master, theme):
+        assert screenshot is not None
+        assert box_bounds[2] - box_bounds[0] == overlay._BOX_WIDTH
+        assert not master.window.visible
+        assert not master.backdrop.visible
+        box_themes.append(theme)
+        return SimpleNamespace(theme=theme)
+
+    monkeypatch.setattr(
+        windows_overlay, "capture_overlay_screenshot", capture_screenshot
+    )
+    monkeypatch.setattr(
+        windows_overlay, "capture_overlay_box_image", capture_box
+    )
+
+    def reveal_and_submit_box_theme(root):
+        system.hotkey.press()
+        root.after_callback()
+        root.entry.value = "overlay box pearl"
+        root.entry.bindings["<Return>"](None)
+
+    tk = FakeTk(
+        system,
+        mainloop_action=reveal_and_submit_box_theme,
+        stop_when=lambda root: (
+            "Overlay box theme set to pearl." in root.output.content
+            and root.window.visible
+        ),
+    )
+
+    assert overlay.run_overlay(system, tk) == 0
+
+    assert box_themes == ["smoke", "pearl"]
+    assert len(screenshot_themes) == 2
+    assert tk.root.window.visible and tk.root.backdrop.visible
+    assert tk.root.window.current_focus is tk.root.entry
+    assert tk.root.canvas.image_count == 2
+    text_colors = {
+        item["options"].get("fill")
+        for item in tk.root.canvas.items.values()
+        if item["kind"] == "text"
+    }
+    assert {"#ffffff", "#20242a", "#343a43"} <= text_colors
+    tk.root.entry.bindings["<Up>"](None)
+    assert tk.root.entry.value == "overlay box pearl"
+
+
+def test_invalid_box_name_keeps_current_overlay_open(monkeypatch, tmp_path):
+    system = FakeOverlayPlatform()
+    config_dir = tmp_path / "config"
+    monkeypatch.setattr(windows_overlay.sys, "platform", "win32")
+    monkeypatch.setattr(windows_overlay, "_config_dir", lambda: config_dir)
+    monkeypatch.setattr(windows_overlay, "get_overlay_theme", lambda: "dim")
+    monkeypatch.setattr(
+        windows_overlay,
+        "get_overlay_box_theme",
+        lambda: _get_overlay_box_theme(config_dir),
+    )
+
+    def reveal_and_submit_invalid_box(root):
+        system.hotkey.press()
+        root.after_callback()
+        root.entry.value = "overlay box rain"
+        root.entry.bindings["<Return>"](None)
+
+    tk = FakeTk(
+        system,
+        mainloop_action=reveal_and_submit_invalid_box,
+        stop_when=lambda root: (
+            "Choose 'glass', 'smoke', or 'pearl'" in root.output.content
+        ),
+    )
+
+    assert overlay.run_overlay(system, tk) == 0
+
+    assert tk.root.window.visible and tk.root.backdrop.visible
+    assert tk.root.idle_update_count == 0
+    assert _get_overlay_box_theme(config_dir) == "smoke"
+
+
+@pytest.mark.parametrize(
+    ("imaging", "reason"),
+    [
+        (None, "Pillow isn't installed"),
+        ((object(),) * 5, "screen capture unavailable"),
+    ],
+)
+def test_box_theme_falls_back_to_solid_smoke(
+    monkeypatch, imaging, reason
+):
+    monkeypatch.setattr(windows_overlay, "get_overlay_theme", lambda: "dim")
+    monkeypatch.setattr(
+        windows_overlay, "get_overlay_box_theme", lambda: "glass"
+    )
+    monkeypatch.setattr(
+        windows_overlay, "load_overlay_imaging", lambda: imaging
+    )
+    monkeypatch.setattr(
+        windows_overlay, "capture_overlay_screenshot", lambda *_args: None
+    )
+    system = FakeOverlayPlatform()
+    tk = FakeTk(
+        system,
+        mainloop_action=lambda root: (
+            system.hotkey.press(),
+            root.after_callback(),
+        ),
+        stop_when=lambda root: (
+            "Glass box unavailable" in root.output.content
+        ),
+    )
+
+    assert overlay.run_overlay(system, tk) == 0
+
+    assert reason in tk.root.output.content
+    assert tk.root.canvas is None
+    assert tk.root.entry.options["bg"] == "#292c32"
+    assert tk.root.window.visible
+    assert tk.root.window.current_focus is tk.root.entry
+
+
+@pytest.mark.parametrize("box_theme", ("glass", "smoke", "pearl"))
+def test_overlay_box_surface_transforms_screenshot(box_theme):
+    operations = []
+
+    class FakeImage:
+        def __init__(self, size):
+            self.size = size
+
+        def crop(self, bounds):
+            operations.append(("crop", bounds))
+            return FakeImage((bounds[2] - bounds[0], bounds[3] - bounds[1]))
+
+        def convert(self, mode):
+            operations.append(("convert", mode))
+            return self
+
+        def resize(self, size, resample):
+            operations.append(("resize", size, resample))
+            return FakeImage(size)
+
+        def transform(self, size, method, mesh, resample):
+            operations.append(("transform", size, method, len(mesh), resample))
+            return FakeImage(size)
+
+        def filter(self, effect):
+            operations.append(("filter", effect))
+            return self
+
+    class FakeBrightness:
+        def __init__(self, image):
+            self.image = image
+
+        def enhance(self, factor):
+            operations.append(("brightness", factor))
+            return self.image
+
+    resampling = SimpleNamespace(
+        LANCZOS="lanczos", BILINEAR="bilinear", BICUBIC="bicubic"
+    )
+    image = SimpleNamespace(
+        Resampling=resampling,
+        Transform=SimpleNamespace(MESH="mesh"),
+        new=lambda mode, size, color: (
+            operations.append(("new", mode, size, color)) or FakeImage(size)
+        ),
+        blend=lambda source, tint, alpha: (
+            operations.append(("blend", source.size, tint.size, alpha))
+            or FakeImage(source.size)
+        ),
+    )
+    image_enhance = SimpleNamespace(Brightness=FakeBrightness)
+    image_filter = SimpleNamespace(GaussianBlur=lambda radius: ("blur", radius))
+    image_tk = SimpleNamespace(
+        PhotoImage=lambda source, master: (source, master)
+    )
+    imaging = (image, image_enhance, image_filter, object(), image_tk)
+    screenshot = FakeImage((1920, 1080))
+    monitor_bounds = (-1920, 0, 0, 1080)
+    box_bounds = (-1500, 100, -900, 440)
+    master = object()
+
+    surface, surface_master = _capture_overlay_box_image(
+        imaging,
+        screenshot,
+        monitor_bounds,
+        box_bounds,
+        master=master,
+        theme=box_theme,
+    )
+
+    assert surface.size == (600, 340)
+    assert surface_master is master
+    assert ("crop", (420, 100, 1020, 440)) in operations
+    assert ("resize", (150, 85), "lanczos") in operations
+    assert operations[-1] == ("resize", (600, 340), "bilinear")
+    if box_theme == "glass":
+        assert any(operation[0] == "transform" for operation in operations)
+        assert ("brightness", 0.92) in operations
+    elif box_theme == "smoke":
+        assert any(operation[0] == "blend" for operation in operations)
+    else:
+        assert ("filter", ("blur", 3.0)) in operations
+        assert any(operation[0] == "blend" for operation in operations)
+
+
+def test_overlay_box_surface_only_builds_once_per_open(monkeypatch):
+    system = FakeOverlayPlatform()
+    screenshot_calls = []
+    backdrop_screenshots = []
+    box_calls = []
+    monkeypatch.setattr(windows_overlay, "get_overlay_theme", lambda: "frosted")
+    monkeypatch.setattr(
+        windows_overlay, "get_overlay_box_theme", lambda: "glass"
+    )
+    monkeypatch.setattr(
+        windows_overlay, "load_overlay_imaging", lambda: (object(),) * 5
+    )
+    def capture_screenshot(*_args):
+        assert not tk.root.window.visible
+        assert not tk.root.backdrop.visible
+        screenshot = object()
+        screenshot_calls.append(screenshot)
+        return screenshot
+
+    def capture_backdrop(*_args, screenshot, **_kwargs):
+        backdrop_screenshots.append(screenshot)
+        return object()
+
+    def capture_box(_imaging, screenshot, *_args, **_kwargs):
+        box_calls.append(screenshot)
+        return object()
+
+    monkeypatch.setattr(
+        windows_overlay, "capture_overlay_screenshot", capture_screenshot
+    )
+    monkeypatch.setattr(
+        windows_overlay, "capture_overlay_backdrop", capture_backdrop
+    )
+    monkeypatch.setattr(
+        windows_overlay, "capture_overlay_box_image", capture_box
+    )
+
+    def type_hide_and_reopen(root):
+        system.hotkey.press()
+        root.after_callback()
+        root.entry.value = "typed input"
+        root.entry.bindings["<KeyRelease>"](None)
+        assert len(screenshot_calls) == 1
+        assert tk.root.canvas.image_count == 1
+        canvas = tk.root.canvas
+        canvas.bindings["<Button-1>"](SimpleNamespace(x=30, y=24))
+        canvas.bindings["<B1-Motion>"](SimpleNamespace(x=66, y=24))
+        assert root.entry.selection_present()
+        canvas.bindings["<ButtonRelease-1>"](SimpleNamespace(x=66, y=24))
+        root.entry.bindings["<<Paste>>"](None)
+        root.entry.value = "x" * 100
+        root.entry.icursor("end")
+        root.entry.bindings["<KeyRelease>"](None)
+        input_items = [
+            item
+            for item in canvas.items.values()
+            if item["kind"] == "text"
+            and item["options"].get("font") == ("Segoe UI", 15)
+        ]
+        assert input_items
+        assert all(len(item["options"].get("text", "")) < 100 for item in input_items)
+        assert len(screenshot_calls) == 1
+        system.hotkey.press()
+        root.after_callback()
+        system.hotkey.press()
+        root.after_callback()
+
+    tk = FakeTk(
+        system,
+        mainloop_action=type_hide_and_reopen,
+        stop_when=lambda root: len(screenshot_calls) == 2 and root.window.visible,
+    )
+
+    assert overlay.run_overlay(system, tk) == 0
+
+    assert len(screenshot_calls) == 2
+    assert len(box_calls) == 2
+    assert backdrop_screenshots == screenshot_calls
+    assert box_calls == screenshot_calls
+    assert tk.root.canvas.image_count == 2
+    assert any(
+        item["kind"] == "rectangle"
+        and item["options"].get("outline") == "#f4fbff"
+        for item in tk.root.canvas.items.values()
+    )
+
+
+def test_box_panel_displays_and_scrolls_output_after_resizing(monkeypatch):
+    system = FakeOverlayPlatform()
+    screenshot_calls = []
+    monkeypatch.setattr(windows_overlay, "get_overlay_theme", lambda: "dim")
+    monkeypatch.setattr(
+        windows_overlay, "get_overlay_box_theme", lambda: "smoke"
+    )
+    monkeypatch.setattr(
+        windows_overlay, "load_overlay_imaging", lambda: (object(),) * 5
+    )
+    monkeypatch.setattr(
+        windows_overlay,
+        "capture_overlay_screenshot",
+        lambda *_args: screenshot_calls.append(True) or object(),
+    )
+    monkeypatch.setattr(
+        windows_overlay,
+        "capture_overlay_box_image",
+        lambda *_args, **_kwargs: object(),
+    )
+    output_text = "\n".join(f"line {index}" for index in range(30))
+
+    def run_output(_command, settle, *, on_result):
+        result = Result.success(output_text)
+        on_result(Intent("say"), result)
+        settle(result)
+
+    monkeypatch.setattr(overlay, "run_chain", run_output)
+    verified = False
+
+    def reveal_and_submit(root):
+        system.hotkey.press()
+        root.after_callback()
+        root.entry.value = "harmless"
+        root.entry.bindings["<Return>"](None)
+
+    def check_output_panel(root):
+        nonlocal verified
+        if verified or output_text not in root.output.content:
+            return
+        assert root.window.geometry_value == "600x340+300+280"
+        assert screenshot_calls == [True]
+        assert root.canvas.image_count == 1
+        image_item = next(
+            item_id
+            for item_id, item in root.canvas.items.items()
+            if item["kind"] == "image"
+        )
+        assert root.canvas.coords(image_item) == (0, 0)
+        text = {
+            item["options"].get("text")
+            for item in root.canvas.items.values()
+            if item["kind"] == "text"
+        }
+        assert "line 29" in text
+        assert "line 0" not in text
+        root.entry.bindings["<Prior>"](None)
+        assert "line 5" in {
+            item["options"].get("text")
+            for item in root.canvas.items.values()
+            if item["kind"] == "text"
+        }
+        root.entry.bindings["<Control-End>"](None)
+        assert "line 29" in {
+            item["options"].get("text")
+            for item in root.canvas.items.values()
+            if item["kind"] == "text"
+        }
+        assert root.window.current_focus is root.entry
+        verified = True
+
+    tk = FakeTk(
+        system,
+        mainloop_action=reveal_and_submit,
+        loop_step=check_output_panel,
+        stop_when=lambda _root: verified,
+    )
+
+    assert overlay.run_overlay(system, tk) == 0
+
+    assert verified
+    assert screenshot_calls == [True]
+
+
 @pytest.mark.parametrize("theme", ("frosted", "mist"))
-def test_overlay_backdrop_captures_downscaled_monitor_screenshot(theme):
+def test_overlay_backdrop_captures_downscaled_monitor_screenshot(
+    theme, monkeypatch
+):
     operations = []
 
     class FakeImage:
@@ -1211,6 +1805,9 @@ def test_overlay_backdrop_captures_downscaled_monitor_screenshot(theme):
     image_tk = SimpleNamespace(PhotoImage=lambda source, master: (source, master))
     bounds = (-1920, 0, 0, 1080)
     master = object()
+    monkeypatch.setattr(
+        windows_overlay, "capture_overlay_screenshot", _capture_overlay_screenshot
+    )
 
     photo, photo_master = windows_overlay.capture_overlay_backdrop(
         (image, image_enhance, image_filter, FakeImageGrab, image_tk),
@@ -1606,7 +2203,8 @@ def test_terminal_overlay_rejects_extra_arguments(capsys):
     assert capsys.readouterr().out.strip() == (
         "Usage: shelly overlay [start | stop | autostart on | "
         "autostart off | autostart status | "
-        "theme frosted | theme mist | theme dim]"
+        "theme frosted | theme mist | theme dim | "
+        "box glass | box smoke | box pearl]"
     )
 
 

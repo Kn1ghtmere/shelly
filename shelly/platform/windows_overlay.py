@@ -36,6 +36,9 @@ _AUTOSTART_KEY = r"Software\Microsoft\Windows\CurrentVersion\Run"
 _AUTOSTART_VALUE = "ShellyOverlay"
 _OVERLAY_THEMES = ("frosted", "mist", "dim")
 _OVERLAY_THEME_OPTIONS = "'frosted', 'mist', or 'dim'"
+_OVERLAY_BOX_THEMES = ("glass", "smoke", "pearl")
+_OVERLAY_BOX_THEME_OPTIONS = "'glass', 'smoke', or 'pearl'"
+_SCREENSHOT_UNSET = object()
 
 
 def _config_dir() -> Path:
@@ -78,6 +81,45 @@ def set_overlay_theme(
     return True, f"Overlay theme set to {theme}."
 
 
+def get_overlay_box_theme(config_dir: str | Path | None = None) -> str:
+    theme_path = (
+        Path(config_dir) if config_dir is not None else _config_dir()
+    ) / "overlay-box-theme"
+    try:
+        theme = theme_path.read_text(encoding="ascii").strip().casefold()
+    except FileNotFoundError:
+        return "smoke"
+    except (OSError, UnicodeError) as error:
+        raise PlatformError(
+            f"I couldn't read the saved overlay box theme: {error}"
+        ) from error
+    if theme not in _OVERLAY_BOX_THEMES:
+        raise PlatformError(
+            f"The saved overlay box theme is invalid. Choose "
+            f"{_OVERLAY_BOX_THEME_OPTIONS}."
+        )
+    return theme
+
+
+def set_overlay_box_theme(
+    theme: str, config_dir: str | Path | None = None
+) -> tuple[bool, str]:
+    if not sys.platform.startswith("win"):
+        return False, "Overlay box themes aren't supported on this platform yet."
+    theme = theme.casefold()
+    if theme not in _OVERLAY_BOX_THEMES:
+        return False, f"Choose {_OVERLAY_BOX_THEME_OPTIONS} for the overlay box."
+    theme_path = (
+        Path(config_dir) if config_dir is not None else _config_dir()
+    ) / "overlay-box-theme"
+    try:
+        theme_path.parent.mkdir(parents=True, exist_ok=True)
+        theme_path.write_text(theme, encoding="ascii")
+    except OSError as error:
+        return False, f"I couldn't save the overlay box theme: {error}"
+    return True, f"Overlay box theme set to {theme}."
+
+
 def load_overlay_imaging() -> (
     tuple[ModuleType, ModuleType, ModuleType, ModuleType, ModuleType] | None
 ):
@@ -88,22 +130,34 @@ def load_overlay_imaging() -> (
     return Image, ImageEnhance, ImageFilter, ImageGrab, ImageTk
 
 
+def capture_overlay_screenshot(
+    imaging: tuple[ModuleType, ModuleType, ModuleType, ModuleType, ModuleType],
+    bounds: tuple[int, int, int, int],
+) -> Any:
+    image_grab = imaging[3]
+    return image_grab.grab(bbox=bounds, all_screens=True)
+
+
 def capture_overlay_backdrop(
     imaging: tuple[ModuleType, ModuleType, ModuleType, ModuleType, ModuleType],
     bounds: tuple[int, int, int, int],
     *,
     master: object,
     theme: str,
+    screenshot: Any = _SCREENSHOT_UNSET,
 ) -> object:
     if theme not in {"frosted", "mist"}:
         raise ValueError("Only frosted and mist themes capture a backdrop.")
-    image, image_enhance, image_filter, image_grab, image_tk = imaging
+    image, image_enhance, image_filter, _image_grab, image_tk = imaging
     left, top, right, bottom = bounds
     width, height = right - left, bottom - top
     if width <= 0 or height <= 0:
         raise ValueError("The current monitor has invalid dimensions.")
 
-    screenshot = image_grab.grab(bbox=bounds, all_screens=True)
+    if screenshot is _SCREENSHOT_UNSET:
+        screenshot = capture_overlay_screenshot(imaging, bounds)
+    elif screenshot is None:
+        raise OSError("Screen capture is unavailable.")
     resampling = getattr(image, "Resampling", image)
     small = screenshot.resize(
         (max(1, width // 4), max(1, height // 4)), resampling.LANCZOS
@@ -121,6 +175,89 @@ def capture_overlay_backdrop(
         styled = image.blend(source, haze, 0.12)
     backdrop = styled.resize((width, height), resampling.BILINEAR)
     return image_tk.PhotoImage(backdrop, master=master)
+
+
+def _lens_mesh(width: int, height: int) -> list[tuple]:
+    columns = 4
+    rows = 3
+    xs = [round(index * width / columns) for index in range(columns + 1)]
+    ys = [round(index * height / rows) for index in range(rows + 1)]
+
+    def refract(x: int, y: int) -> tuple[float, float]:
+        dx = (x - width / 2) / max(1, width / 2)
+        dy = (y - height / 2) / max(1, height / 2)
+        scale = 1 + 0.045 * (dx * dx + dy * dy)
+        source_x = min(width - 1, max(0, width / 2 + dx * width / 2 * scale))
+        source_y = min(height - 1, max(0, height / 2 + dy * height / 2 * scale))
+        return source_x, source_y
+
+    mesh = []
+    for row in range(rows):
+        for column in range(columns):
+            x0, x1 = xs[column], xs[column + 1]
+            y0, y1 = ys[row], ys[row + 1]
+            quad = (
+                *refract(x0, y0),
+                *refract(x0, y1),
+                *refract(x1, y1),
+                *refract(x1, y0),
+            )
+            mesh.append(((x0, y0, x1, y1), quad))
+    return mesh
+
+
+def capture_overlay_box_image(
+    imaging: tuple[ModuleType, ModuleType, ModuleType, ModuleType, ModuleType],
+    screenshot: Any,
+    monitor_bounds: tuple[int, int, int, int],
+    box_bounds: tuple[int, int, int, int],
+    *,
+    master: object,
+    theme: str,
+) -> object:
+    if theme not in _OVERLAY_BOX_THEMES:
+        raise ValueError("Choose 'glass', 'smoke', or 'pearl' for the box theme.")
+
+    image, image_enhance, image_filter, _image_grab, image_tk = imaging
+    monitor_left, monitor_top, _right, _bottom = monitor_bounds
+    left, top, right, bottom = box_bounds
+    width, height = right - left, bottom - top
+    if width <= 0 or height <= 0:
+        raise ValueError("The overlay box has invalid dimensions.")
+
+    crop = screenshot.crop((
+        left - monitor_left,
+        top - monitor_top,
+        right - monitor_left,
+        bottom - monitor_top,
+    )).convert("RGB")
+    resampling = getattr(image, "Resampling", image)
+    small_size = (max(1, width // 4), max(1, height // 4))
+    small = crop.resize(small_size, resampling.LANCZOS)
+
+    if theme == "glass":
+        transform = getattr(image, "Transform", image)
+        bicubic = getattr(resampling, "BICUBIC", resampling.BILINEAR)
+        small = small.transform(
+            small.size,
+            transform.MESH,
+            _lens_mesh(*small.size),
+            resample=bicubic,
+        )
+        styled = small.filter(image_filter.GaussianBlur(0.65))
+        styled = image_enhance.Brightness(styled).enhance(0.92)
+    elif theme == "smoke":
+        dark = image.new("RGB", small.size, (14, 17, 22))
+        blended = image.blend(small, dark, 0.66)
+        styled = blended.filter(image_filter.GaussianBlur(1.0))
+    else:
+        blurred = small.filter(image_filter.GaussianBlur(3.0))
+        pearl = image.new("RGB", small.size, (174, 186, 202))
+        milky = image.blend(blurred, pearl, 0.63)
+        styled = image_enhance.Brightness(milky).enhance(0.78)
+
+    surface = styled.resize((width, height), resampling.BILINEAR)
+    return image_tk.PhotoImage(surface, master=master)
 
 
 def enable_per_monitor_dpi_awareness() -> None:

@@ -141,11 +141,14 @@ running, I use:
     shelly overlay theme frosted
     shelly overlay theme mist
     shelly overlay theme dim
+    shelly overlay box glass
+    shelly overlay box smoke
+    shelly overlay box pearl
 
 From the Shelly shell or the overlay itself, I can also run
-`overlay theme mist`. Inside the overlay, the box hides and reopens with the
-new theme; from CMD or the Shelly shell, the command only saves the choice for
-the next time the box opens.
+`overlay theme mist` or `overlay box glass`. Inside the overlay, either command
+hides and reopens the box with the new setting; from CMD or the Shelly shell,
+the command only saves it for the next time the box opens.
 
 `start` waits until Shelly has registered Ctrl+Alt+Space before it reports
 success. Shelly only allows one overlay at a time. Background errors go to
@@ -172,6 +175,14 @@ screen capture fails, Shelly falls back to dim and explains how to enable them:
     pipx inject shelly Pillow
 
 Python package installs can use `pip install "shelly[frosted]"`.
+
+The separate box style defaults to `smoke`, a dark, see-through panel. `glass`
+adds edge refraction and a bright outline; `pearl` uses a milky frost and
+shadowed white text. This style is separate from the backdrop theme: Shelly
+captures the box area once per opening and keeps the image in memory only,
+even when the backdrop theme is `dim`. These image-backed styles need Pillow;
+if Pillow or screen capture is unavailable, Shelly uses a solid smoke panel
+instead.
 
 Press Ctrl+Alt+Space to show or hide it, or Esc to hide it or cancel a
 question. Enter runs a command; results and questions appear below the box.
