@@ -1292,7 +1292,7 @@ def test_dpi_awareness_requests_per_monitor_v2(monkeypatch):
         SetProcessDpiAwarenessContext=FakeWindowsFunction()
     )
     monkeypatch.setattr(
-        windows_overlay.ctypes, "WinDLL", lambda *_args, **_kwargs: user32
+        windows_overlay.ctypes, "WinDLL", lambda *_args, **_kwargs: user32, raising=False
     )
 
     _enable_per_monitor_dpi_awareness()
@@ -1311,7 +1311,7 @@ def test_overlay_window_uses_absolute_native_monitor_coordinates(monkeypatch):
 
     user32 = SimpleNamespace(SetWindowPos=FakeWindowsFunction())
     monkeypatch.setattr(
-        windows_overlay.ctypes, "WinDLL", lambda *_args, **_kwargs: user32
+        windows_overlay.ctypes, "WinDLL", lambda *_args, **_kwargs: user32, raising=False
     )
     window = FakeWindow()
 
