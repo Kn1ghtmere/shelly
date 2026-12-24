@@ -1,5 +1,6 @@
 """Windows global-hotkey and monitor helpers for Shelly's overlay."""
 
+import ast
 import ctypes
 import json
 import os
@@ -28,6 +29,8 @@ _NO_WINDOW = getattr(subprocess, "CREATE_NO_WINDOW", 0x08000000)
 _DETACHED_PROCESS = getattr(subprocess, "DETACHED_PROCESS", 0x00000008)
 _START_TIMEOUT = 8.0
 _TOKEN_PATTERN = re.compile(r"^[0-9a-f]{32}$")
+_AUTOSTART_KEY = r"Software\Microsoft\Windows\CurrentVersion\Run"
+_AUTOSTART_VALUE = "ShellyOverlay"
 
 
 def _config_dir() -> Path:
@@ -141,6 +144,157 @@ def log_overlay_error(
         pass
 
 
+def _find_pythonw(python_executable: str) -> Path | None:
+    python_path = Path(python_executable)
+    pythonw = (
+        python_path
+        if python_path.name.casefold() == "pythonw.exe"
+        else python_path.with_name("pythonw.exe")
+    )
+    if pythonw.is_file():
+        return pythonw
+    found = shutil.which("pythonw.exe")
+    return Path(found) if found else None
+
+
+def _build_overlay_autostart_command(
+    pythonw: str | Path, launcher_script: str | Path
+) -> str:
+    return f'"{pythonw}" "{launcher_script}"'
+
+
+def _overlay_autostart_script(package_root: str | Path) -> str:
+    return (
+        "import os\n"
+        "import sys\n"
+        f"_PACKAGE_ROOT = {str(package_root)!r}\n"
+        "sys.path.insert(0, _PACKAGE_ROOT)\n"
+        "os.environ['PYTHONPATH'] = os.pathsep.join(\n"
+        "    filter(None, [_PACKAGE_ROOT, os.environ.get('PYTHONPATH', '')])\n"
+        ")\n"
+        "from shelly.ui.terminal import main\n"
+        "raise SystemExit(main(['overlay', 'start']))\n"
+    )
+
+
+def overlay_autostart(
+    action: str,
+    *,
+    registry=None,
+    python_executable: str | None = None,
+    package_root: str | Path | None = None,
+    config_dir: str | Path | None = None,
+) -> tuple[bool, str]:
+    if not sys.platform.startswith("win"):
+        return False, "Overlay autostart isn't supported on this platform yet."
+    if action not in {"on", "off", "status"}:
+        return False, "Usage: shelly overlay autostart [on | off | status]"
+
+    if registry is None:
+        try:
+            import winreg as registry
+        except ImportError:
+            return False, "Windows registry access isn't available."
+
+    try:
+        if action == "on":
+            python_executable = (
+                sys.executable if python_executable is None else python_executable
+            )
+            pythonw = _find_pythonw(python_executable)
+            if pythonw is None:
+                return False, f"I couldn't find pythonw.exe beside {python_executable}."
+            package_root = (
+                Path(__file__).resolve().parents[2]
+                if package_root is None
+                else Path(package_root)
+            )
+            launcher_script = (Path(config_dir) if config_dir else _config_dir()) / (
+                "overlay_autostart.py"
+            )
+            launcher_script.parent.mkdir(parents=True, exist_ok=True)
+            launcher_script.write_text(
+                _overlay_autostart_script(package_root), encoding="utf-8"
+            )
+            command = _build_overlay_autostart_command(pythonw, launcher_script)
+            with registry.CreateKeyEx(
+                registry.HKEY_CURRENT_USER,
+                _AUTOSTART_KEY,
+                0,
+                registry.KEY_SET_VALUE,
+            ) as key:
+                registry.SetValueEx(
+                    key, _AUTOSTART_VALUE, 0, registry.REG_SZ, command
+                )
+            return True, "Shelly overlay autostart enabled."
+
+        if action == "off":
+            try:
+                with registry.OpenKey(
+                    registry.HKEY_CURRENT_USER,
+                    _AUTOSTART_KEY,
+                    0,
+                    registry.KEY_SET_VALUE,
+                ) as key:
+                    try:
+                        registry.DeleteValue(key, _AUTOSTART_VALUE)
+                    except FileNotFoundError:
+                        pass
+            except FileNotFoundError:
+                pass
+            return True, "Shelly overlay autostart disabled."
+
+        try:
+            with registry.OpenKey(
+                registry.HKEY_CURRENT_USER,
+                _AUTOSTART_KEY,
+                0,
+                registry.KEY_QUERY_VALUE,
+            ) as key:
+                command, value_type = registry.QueryValueEx(key, _AUTOSTART_VALUE)
+        except FileNotFoundError:
+            return True, "Shelly overlay autostart is off."
+
+        if value_type != registry.REG_SZ or not isinstance(command, str):
+            return False, "Shelly's overlay autostart entry isn't a valid command."
+        paths_match = re.fullmatch(r'^"([^"]+)"\s+"([^"]+)"$', command)
+        if paths_match is None:
+            return False, "Shelly's overlay autostart entry isn't a valid command."
+        missing_paths = [
+            path
+            for path in paths_match.groups()
+            if not Path(path).is_file()
+        ]
+        if missing_paths:
+            return True, (
+                "Shelly overlay autostart is enabled, but a saved path no longer "
+                f"exists: {missing_paths[0]}. Run 'shelly overlay autostart on' again."
+            )
+        try:
+            script_lines = (
+                Path(paths_match.group(2)).read_text(encoding="utf-8").splitlines()
+            )
+            package_line = next(
+                line for line in script_lines if line.startswith("_PACKAGE_ROOT = ")
+            )
+            saved_package_root = ast.literal_eval(
+                package_line.removeprefix("_PACKAGE_ROOT = ")
+            )
+        except (OSError, StopIteration, SyntaxError, ValueError):
+            return False, "Shelly's overlay autostart script isn't valid."
+        if not isinstance(saved_package_root, str):
+            return False, "Shelly's overlay autostart script isn't valid."
+        if not Path(saved_package_root).is_dir():
+            return True, (
+                "Shelly overlay autostart is enabled, but a saved path no longer "
+                f"exists: {saved_package_root}. "
+                "Run 'shelly overlay autostart on' again."
+            )
+        return True, "Shelly overlay autostart is enabled."
+    except OSError as error:
+        return False, f"I couldn't update Shelly overlay autostart: {error}"
+
+
 def start_overlay_background(
     python_executable: str | None = None,
     *,
@@ -160,18 +314,9 @@ def start_overlay_background(
         return False, message
 
     python_executable = sys.executable if python_executable is None else python_executable
-    python_path = Path(python_executable)
-    pythonw = (
-        python_path
-        if python_path.name.casefold() == "pythonw.exe"
-        else python_path.with_name("pythonw.exe")
-    )
-    if not pythonw.is_file():
-        found = shutil.which("pythonw.exe")
-        if found:
-            pythonw = Path(found)
-        else:
-            return fail(f"I couldn't find pythonw.exe beside {python_path}.")
+    pythonw = _find_pythonw(python_executable)
+    if pythonw is None:
+        return fail(f"I couldn't find pythonw.exe beside {python_executable}.")
 
     popen = subprocess.Popen if popen is None else popen
     sleep = time.sleep if sleep is None else sleep

@@ -43,6 +43,18 @@ To run a local checkout instead:
 
     python -m shelly
 
+## Uninstall
+
+On Windows, turn off overlay autostart before uninstalling Shelly:
+
+    shelly overlay autostart off
+
+Then use the uninstall command for the installation type:
+
+    npm uninstall --global @kn1ghtmere/shelly
+    python -m pip uninstall shelly
+    pipx uninstall shelly
+
 ## Try it
 
     open youtube search "lofi music"
@@ -123,10 +135,17 @@ running, I use:
 
     shelly overlay start
     shelly overlay stop
+    shelly overlay autostart on
+    shelly overlay autostart status
+    shelly overlay autostart off
 
 `start` waits until Shelly has registered Ctrl+Alt+Space before it reports
 success. Shelly only allows one overlay at a time. Background errors go to
 `~/.shelly/overlay.log`; commands I type are not written to the log.
+Autostart is off by default. On Windows, `autostart on` starts the background
+overlay when I sign in, using only my current user's Run registry entry.
+`status` warns if a saved executable or package path no longer exists. The
+autostart setting continues to work after npm and pipx updates.
 
 Press Ctrl+Alt+Space to show or hide it, or Esc to hide it or cancel a
 question. Enter runs a command; results and questions appear below the box.
@@ -135,8 +154,8 @@ and Ctrl+Down scroll a few lines, and Ctrl+Home and Ctrl+End jump to either end.
 The box stays focused while I scroll, and it shows `PgDn for more` when there's
 more output below. A successful `open` hides the box, and `bye` closes the
 overlay. It keeps my current folder between commands. Shelly tells me if
-another app already uses the hotkey. The overlay isn't supported on Linux or
-macOS yet.
+another app already uses the hotkey. The overlay and its autostart aren't
+supported on Linux or macOS yet.
 
 ## Variables
 

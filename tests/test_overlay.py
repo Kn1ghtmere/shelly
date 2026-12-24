@@ -749,6 +749,192 @@ def test_terminal_overlay_lifecycle_commands(monkeypatch, capsys, action, runner
     assert capsys.readouterr().out.strip() == expected[1]
 
 
+class FakeRegistryKey:
+    def __enter__(self):
+        return self
+
+    def __exit__(self, *_args):
+        return False
+
+
+class FakeRunRegistry:
+    HKEY_CURRENT_USER = object()
+    KEY_QUERY_VALUE = 1
+    KEY_SET_VALUE = 2
+    REG_SZ = 1
+
+    def __init__(self):
+        self.values = {}
+        self.key_exists = True
+        self.registry_access = []
+
+    def CreateKeyEx(self, hive, key, reserved, access):
+        self.registry_access.append(("create", hive, key, access))
+        return FakeRegistryKey()
+
+    def OpenKey(self, hive, key, reserved, access):
+        self.registry_access.append(("open", hive, key, access))
+        if not self.key_exists:
+            raise FileNotFoundError
+        return FakeRegistryKey()
+
+    def SetValueEx(self, _key, name, reserved, value_type, value):
+        self.values[name] = (value, value_type)
+
+    def QueryValueEx(self, _key, name):
+        if name not in self.values:
+            raise FileNotFoundError
+        return self.values[name]
+
+    def DeleteValue(self, _key, name):
+        if name not in self.values:
+            raise FileNotFoundError
+        del self.values[name]
+
+
+def test_overlay_autostart_on_is_idempotent_and_quotes_saved_paths(
+    monkeypatch, tmp_path
+):
+    monkeypatch.setattr(windows_overlay.sys, "platform", "win32")
+    python_dir = tmp_path / "Dani Bhoi" / "Python"
+    python_dir.mkdir(parents=True)
+    python_executable = python_dir / "python.exe"
+    pythonw = python_dir / "pythonw.exe"
+    python_executable.touch()
+    pythonw.touch()
+    package_root = tmp_path / "Shelly npm package"
+    package_root.mkdir()
+    config_dir = tmp_path / "Dani Bhoi" / ".shelly"
+    registry = FakeRunRegistry()
+    registry.values["OtherApp"] = ("other command", registry.REG_SZ)
+
+    for _ in range(2):
+        ok, message = windows_overlay.overlay_autostart(
+            "on",
+            registry=registry,
+            python_executable=str(python_executable),
+            package_root=package_root,
+            config_dir=config_dir,
+        )
+        assert ok
+        assert message == "Shelly overlay autostart enabled."
+
+    command, value_type = registry.values["ShellyOverlay"]
+    assert value_type == registry.REG_SZ
+    launcher_script = config_dir / "overlay_autostart.py"
+    assert command == f'"{pythonw}" "{launcher_script}"'
+    script = launcher_script.read_text(encoding="utf-8")
+    assert repr(str(package_root)) in script
+    assert "os.environ['PYTHONPATH']" in script
+    assert "main(['overlay', 'start'])" in script
+    assert registry.values["OtherApp"] == ("other command", registry.REG_SZ)
+    assert len([access for access in registry.registry_access if access[0] == "create"]) == 2
+    assert all(
+        access[1] is registry.HKEY_CURRENT_USER
+        and access[2] == r"Software\Microsoft\Windows\CurrentVersion\Run"
+        for access in registry.registry_access
+    )
+
+
+def test_overlay_autostart_status_warns_when_saved_path_is_missing(
+    monkeypatch, tmp_path
+):
+    monkeypatch.setattr(windows_overlay.sys, "platform", "win32")
+    pythonw = tmp_path / "Python with spaces" / "pythonw.exe"
+    pythonw.parent.mkdir()
+    pythonw.touch()
+    package_root = tmp_path / "Shelly package with spaces"
+    package_root.mkdir()
+    registry = FakeRunRegistry()
+    config_dir = tmp_path / "config"
+    ok, _ = windows_overlay.overlay_autostart(
+        "on",
+        registry=registry,
+        python_executable=str(pythonw),
+        package_root=package_root,
+        config_dir=config_dir,
+    )
+    assert ok
+    package_root.rmdir()
+
+    ok, message = windows_overlay.overlay_autostart("status", registry=registry)
+
+    assert ok
+    assert "saved path no longer exists" in message
+    assert str(package_root) in message
+
+
+def test_overlay_autostart_status_warns_when_launcher_script_is_missing(
+    monkeypatch, tmp_path
+):
+    monkeypatch.setattr(windows_overlay.sys, "platform", "win32")
+    pythonw = tmp_path / "Python with spaces" / "pythonw.exe"
+    pythonw.parent.mkdir()
+    pythonw.touch()
+    package_root = tmp_path / "Shelly package"
+    package_root.mkdir()
+    config_dir = tmp_path / "config"
+    registry = FakeRunRegistry()
+    ok, _ = windows_overlay.overlay_autostart(
+        "on",
+        registry=registry,
+        python_executable=str(pythonw),
+        package_root=package_root,
+        config_dir=config_dir,
+    )
+    assert ok
+    (config_dir / "overlay_autostart.py").unlink()
+
+    ok, message = windows_overlay.overlay_autostart("status", registry=registry)
+
+    assert ok
+    assert "saved path no longer exists" in message
+    assert "overlay_autostart.py" in message
+
+
+def test_overlay_autostart_off_only_deletes_shelly_entry(monkeypatch):
+    monkeypatch.setattr(windows_overlay.sys, "platform", "win32")
+    registry = FakeRunRegistry()
+    registry.values.update(
+        {
+            "ShellyOverlay": ('"pythonw.exe" -c "..." "package"', registry.REG_SZ),
+            "OtherApp": ("other command", registry.REG_SZ),
+        }
+    )
+
+    ok, message = windows_overlay.overlay_autostart("off", registry=registry)
+
+    assert ok
+    assert message == "Shelly overlay autostart disabled."
+    assert registry.values == {"OtherApp": ("other command", registry.REG_SZ)}
+
+
+@pytest.mark.parametrize("platform", ["linux", "darwin"])
+def test_overlay_autostart_is_unsupported_off_windows(monkeypatch, platform):
+    monkeypatch.setattr(windows_overlay.sys, "platform", platform)
+    registry = FakeRunRegistry()
+
+    ok, message = windows_overlay.overlay_autostart("status", registry=registry)
+
+    assert not ok
+    assert "isn't supported on this platform yet" in message
+    assert registry.registry_access == []
+
+
+def test_terminal_overlay_autostart_command(monkeypatch, capsys):
+    calls = []
+    monkeypatch.setattr(
+        windows_overlay,
+        "overlay_autostart",
+        lambda action: calls.append(action) or (True, f"autostart {action}"),
+    )
+
+    assert terminal.main(["overlay", "autostart", "STATUS"]) == 0
+
+    assert calls == ["status"]
+    assert capsys.readouterr().out.strip() == "autostart status"
+
+
 def test_terminal_internal_background_mode_does_not_print(monkeypatch, capsys):
     calls = []
     monkeypatch.setattr(
@@ -764,7 +950,10 @@ def test_terminal_internal_background_mode_does_not_print(monkeypatch, capsys):
 
 def test_terminal_overlay_rejects_extra_arguments(capsys):
     assert terminal.main(["overlay", "extra"]) == 2
-    assert capsys.readouterr().out.strip() == "Usage: shelly overlay [start | stop]"
+    assert capsys.readouterr().out.strip() == (
+        "Usage: shelly overlay [start | stop | autostart on | "
+        "autostart off | autostart status]"
+    )
 
 
 def test_overlay_help_topic_is_available():

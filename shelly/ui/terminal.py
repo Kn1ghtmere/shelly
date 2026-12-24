@@ -24,13 +24,26 @@ def main(argv: list[str] | None = None) -> int:
                 return 0 if ok else 1
             if (
                 len(arguments) == 3
+                and arguments[1].casefold() == "autostart"
+                and arguments[2].casefold() in {"on", "off", "status"}
+            ):
+                from ..platform.windows_overlay import overlay_autostart
+
+                ok, message = overlay_autostart(arguments[2].casefold())
+                print(message)
+                return 0 if ok else 1
+            if (
+                len(arguments) == 3
                 and arguments[1] == "--background"
             ):
                 from ..platform.windows_overlay import run_background_overlay
 
                 return run_background_overlay(arguments[2])
             if len(arguments) != 1:
-                print("Usage: shelly overlay [start | stop]")
+                print(
+                    "Usage: shelly overlay [start | stop | autostart on | "
+                    "autostart off | autostart status]"
+                )
                 return 2
             from .overlay import run_overlay
 
