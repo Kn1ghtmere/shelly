@@ -12,6 +12,9 @@ requires-python = ">=3.11"
 [project.scripts]
 shelly = "shelly.ui.terminal:main"
 
+[project.optional-dependencies]
+frosted = ["Pillow>=10"]
+
 [tool.setuptools.packages.find]
 include = ["shelly*"]
 

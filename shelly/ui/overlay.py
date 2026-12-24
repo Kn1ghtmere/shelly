@@ -12,10 +12,25 @@ from ..core.intent import Intent
 from ..core.result import Ask, Result
 from ..platform.base import Platform, PlatformError
 
-_BOX_WIDTH = 440
-_BOX_HEIGHT = 56
-_OUTPUT_HEIGHT = 220
+_BOX_WIDTH = 600
+_BOX_HEIGHT = 112
+_OUTPUT_HEIGHT = 340
+_CARD_PADDING = 24
 _POLL_INTERVAL_MS = 20
+_PANEL_COLORS = {
+    "card": "#1b1d22",
+    "entry": "#292c32",
+    "text": "#f2f3f5",
+    "muted": "#aeb4bd",
+}
+_THEME_COLORS = {
+    name: _PANEL_COLORS for name in ("frosted", "mist", "dim")
+}
+_IMAGING_INSTALL_HINT = (
+    "To enable image themes, npm installs can run 'py -3 -m pip install Pillow' "
+    "(or 'python -m pip install Pillow'); "
+    "pipx installs can run 'pipx inject shelly Pillow'."
+)
 
 
 @dataclass
@@ -29,10 +44,11 @@ class _PendingQuestion:
 _OverlayPayload = _PendingQuestion | str | None
 
 
-def _geometry(width: int, height: int, x: int, y: int) -> str:
-    x_offset = f"+{x}" if x >= 0 else str(x)
-    y_offset = f"+{y}" if y >= 0 else str(y)
-    return f"{width}x{height}{x_offset}{y_offset}"
+def _backdrop_fallback_message(theme: str, reason: str) -> str:
+    return (
+        f"{theme.title()} theme unavailable ({reason}); using dim. "
+        f"{_IMAGING_INSTALL_HINT}"
+    )
 
 
 def run_overlay(
@@ -70,6 +86,7 @@ def run_overlay(
         )
 
     try:
+        windows_overlay.enable_per_monitor_dpi_awareness()
         hotkey = system.create_overlay_hotkey(lambda: events.put(("toggle", None)))
         hotkey.start()
         if hotkey.error is not None:
@@ -77,6 +94,8 @@ def run_overlay(
         listener = hotkey
         tk = tkinter_module or importlib.import_module("tkinter")
 
+        image_modules = windows_overlay.load_overlay_imaging()
+        theme = windows_overlay.get_overlay_theme()
         ui_root = tk.Tk()
         root = ui_root
         ui_root.withdraw()
@@ -89,14 +108,54 @@ def run_overlay(
             )
         window = tk.Toplevel(ui_root)
         window.withdraw()
-        window.title("Shelly")
+        window.overrideredirect(True)
         window.attributes("-topmost", True)
-        entry = tk.Entry(window)
-        entry.pack(fill="both", expand=True, padx=12, pady=10)
+        palette = _THEME_COLORS[theme]
+        window.configure(bg=palette["card"])
+        body = tk.Frame(
+            window,
+            bg=palette["card"],
+            bd=0,
+            highlightthickness=0,
+        )
+        body.pack(fill="both", expand=True, padx=_CARD_PADDING, pady=_CARD_PADDING)
+        entry = tk.Entry(
+            body,
+            font=("Segoe UI", 15),
+            bg=palette["entry"],
+            fg=palette["text"],
+            insertbackground=palette["text"],
+            relief="flat",
+            bd=0,
+            highlightthickness=0,
+        )
+        entry.pack(fill="both", expand=True, padx=10, pady=8)
 
-        output_frame = tk.Frame(window)
-        hint = tk.Label(output_frame, text="", anchor="e")
-        output = tk.Text(output_frame, wrap="word", height=6, state="disabled")
+        output_frame = tk.Frame(body, bg=palette["card"])
+        hint = tk.Label(
+            output_frame,
+            text="",
+            anchor="e",
+            bg=palette["card"],
+            fg=palette["muted"],
+            font=("Segoe UI", 9),
+        )
+        output = tk.Text(
+            output_frame,
+            wrap="word",
+            height=6,
+            state="disabled",
+            bg=palette["card"],
+            fg=palette["text"],
+            insertbackground=palette["text"],
+            selectbackground="#49688d",
+            font=("Segoe UI", 10),
+            relief="flat",
+            borderwidth=0,
+            highlightthickness=0,
+            padx=6,
+            pady=8,
+        )
         scrollbar = tk.Scrollbar(
             output_frame, orient="vertical", command=output.yview
         )
@@ -104,7 +163,18 @@ def run_overlay(
         output.pack(side="left", fill="both", expand=True)
         scrollbar.pack(side="right", fill="y")
 
+        backdrop = tk.Toplevel(ui_root)
+        backdrop.withdraw()
+        backdrop.overrideredirect(True)
+        backdrop.attributes("-topmost", True)
+        backdrop.configure(bg="#000000")
+        backdrop_label = tk.Label(
+            backdrop, image="", bg="#000000", borderwidth=0, highlightthickness=0
+        )
+        backdrop_label.pack(fill="both", expand=True)
+
         visible = False
+        active_work_area: tuple[int, int, int, int] | None = None
         output_visible = False
         busy = False
         closing = False
@@ -114,6 +184,8 @@ def run_overlay(
         overlay_error: PlatformError | None = None
         open_results: dict[int, tuple[bool, bool]] = {}
         open_results_lock = threading.Lock()
+        backdrop_image = None
+        imaging_warning_sent = False
 
         def update_scroll_hint(_first=None, last=None) -> None:
             if last is None:
@@ -126,29 +198,144 @@ def run_overlay(
 
         output.configure(yscrollcommand=output_scrolled)
 
-        def position(height: int) -> None:
-            left, top, right, bottom = system.overlay_work_area(
-                ui_root.winfo_pointerx(), ui_root.winfo_pointery()
+        def apply_theme(name: str) -> None:
+            nonlocal theme, palette
+            theme = name
+            palette = _THEME_COLORS[name]
+            window.configure(bg=palette["card"])
+            body.configure(bg=palette["card"])
+            output_frame.configure(bg=palette["card"])
+            entry.configure(
+                bg=palette["entry"],
+                fg=palette["text"],
+                insertbackground=palette["text"],
             )
+            output.configure(
+                bg=palette["card"],
+                fg=palette["text"],
+                insertbackground=palette["text"],
+            )
+            hint.configure(bg=palette["card"], fg=palette["muted"])
+
+        def position(
+            height: int,
+            work_area: tuple[int, int, int, int] | None = None,
+        ) -> None:
+            nonlocal active_work_area
+            if work_area is None:
+                work_area = active_work_area
+            if work_area is None:
+                work_area = system.overlay_work_area(
+                    ui_root.winfo_pointerx(), ui_root.winfo_pointery()
+                )
+            active_work_area = work_area
+            left, top, right, bottom = active_work_area
             x = left + (right - left - _BOX_WIDTH) // 2
             y = top + (bottom - top - height) // 2
-            window.geometry(_geometry(_BOX_WIDTH, height, x, y))
+            windows_overlay.place_overlay_window(
+                window, x, y, _BOX_WIDTH, height
+            )
 
         def hide() -> None:
-            nonlocal visible
+            nonlocal visible, backdrop_image, active_work_area
             window.withdraw()
+            backdrop.withdraw()
+            backdrop_label.configure(image="")
+            backdrop_image = None
+            active_work_area = None
             visible = False
 
+        def hide_if_focus_left() -> None:
+            if not visible:
+                return
+            focused = window.focus_get()
+            if focused is None or focused.winfo_toplevel() is not window:
+                hide()
+
+        def on_focus_out(_event=None) -> None:
+            if visible:
+                ui_root.after_idle(hide_if_focus_left)
+
+        def on_backdrop_click(_event=None):
+            hide()
+            return "break"
+
         def reveal() -> bool:
-            nonlocal visible, overlay_error
+            nonlocal visible, overlay_error, backdrop_image
+            nonlocal imaging_warning_sent, image_modules
             if not visible:
                 try:
-                    position(_OUTPUT_HEIGHT if output_visible else _BOX_HEIGHT)
+                    theme = windows_overlay.get_overlay_theme()
+                    apply_theme(theme)
+                    pointer_x, pointer_y = (
+                        ui_root.winfo_pointerx(),
+                        ui_root.winfo_pointery(),
+                    )
+                    bounds = system.overlay_monitor_bounds(pointer_x, pointer_y)
+                    work_area = system.overlay_work_area(pointer_x, pointer_y)
+                    position(
+                        _OUTPUT_HEIGHT if output_visible else _BOX_HEIGHT,
+                        work_area,
+                    )
+                    left, top, right, bottom = bounds
+                    windows_overlay.place_overlay_window(
+                        backdrop,
+                        left,
+                        top,
+                        right - left,
+                        bottom - top,
+                    )
+                    backdrop_label.configure(image="")
+                    backdrop_image = None
+                    warning = None
+                    if theme in {"frosted", "mist"}:
+                        if image_modules is None:
+                            image_modules = windows_overlay.load_overlay_imaging()
+                        if image_modules is None:
+                            warning = _backdrop_fallback_message(
+                                theme, "Pillow isn't installed"
+                            )
+                        else:
+                            try:
+                                photo = windows_overlay.capture_overlay_backdrop(
+                                    image_modules,
+                                    bounds,
+                                    master=ui_root,
+                                    theme=theme,
+                                )
+                                backdrop_label.configure(image=photo)
+                            except (
+                                OSError,
+                                RuntimeError,
+                                TypeError,
+                                ValueError,
+                                tk.TclError,
+                            ) as error:
+                                warning = _backdrop_fallback_message(
+                                    theme, str(error)
+                                )
+                            else:
+                                backdrop_image = photo
+                    if warning is not None:
+                        apply_theme("dim")
+                        backdrop.configure(bg="#000000")
+                        backdrop.attributes("-alpha", 0.31)
+                        if not imaging_warning_sent:
+                            events.put(("message", warning))
+                            imaging_warning_sent = True
+                    elif theme == "dim":
+                        backdrop.configure(bg="#000000")
+                        backdrop.attributes("-alpha", 0.31)
+                    else:
+                        backdrop.attributes("-alpha", 1.0)
+                    backdrop.deiconify()
+                    backdrop.lift()
                 except PlatformError as error:
                     overlay_error = error
                     ui_root.quit()
                     return False
                 window.deiconify()
+                window.lift()
                 visible = True
             window.lift()
             window.focus_force()
@@ -189,6 +376,7 @@ def run_overlay(
             output.yview("result_start")
             window.update_idletasks()
             update_scroll_hint()
+            entry.focus_set()
 
         def settle_result(initial: Result) -> Result:
             with open_results_lock:
@@ -229,6 +417,14 @@ def run_overlay(
             return result
 
         def observe_result(intent: Intent, result: Result) -> None:
+            if (
+                intent.verb == "overlay"
+                and result.ok
+                and len(intent.args) == 2
+                and intent.args[0].casefold() == "theme"
+            ):
+                events.put(("theme_changed", None))
+                return
             if intent.verb != "open":
                 return
             already_hidden = result.ok and result.ask is None
@@ -335,6 +531,10 @@ def run_overlay(
                     toggle()
                 elif name == "opened":
                     hide()
+                elif name == "theme_changed":
+                    hide()
+                    ui_root.update_idletasks()
+                    reveal()
                 elif name == "message":
                     if isinstance(value, str):
                         append_output(value)
@@ -380,6 +580,8 @@ def run_overlay(
         entry.bind("<Control-Down>", lambda _event: scroll_output(3, "units"))
         entry.bind("<Control-Home>", lambda _event: scroll_to(0.0))
         entry.bind("<Control-End>", lambda _event: scroll_to(1.0))
+        backdrop.bind("<Button-1>", on_backdrop_click)
+        window.bind("<FocusOut>", on_focus_out)
         window.bind("<Escape>", on_escape)
         window.protocol("WM_DELETE_WINDOW", hide)
         if background_token is not None:

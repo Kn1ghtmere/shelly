@@ -138,6 +138,14 @@ running, I use:
     shelly overlay autostart on
     shelly overlay autostart status
     shelly overlay autostart off
+    shelly overlay theme frosted
+    shelly overlay theme mist
+    shelly overlay theme dim
+
+From the Shelly shell or the overlay itself, I can also run
+`overlay theme mist`. Inside the overlay, the box hides and reopens with the
+new theme; from CMD or the Shelly shell, the command only saves the choice for
+the next time the box opens.
 
 `start` waits until Shelly has registered Ctrl+Alt+Space before it reports
 success. Shelly only allows one overlay at a time. Background errors go to
@@ -146,6 +154,24 @@ Autostart is off by default. On Windows, `autostart on` starts the background
 overlay when I sign in, using only my current user's Run registry entry.
 `status` warns if a saved executable or package path no longer exists. The
 autostart setting continues to work after npm and pipx updates.
+
+The default `frosted` theme captures the current monitor in memory, applies a
+soft blur and darkening, then shows a centered, square-cornered Segoe UI command
+box with a dark panel. `mist` keeps shapes and colors recognizable with a very
+light blur and cool haze. `dim` uses a translucent black backdrop without a
+screenshot. The choice is remembered.
+Frosted and mist need the optional Pillow dependency; if Pillow is missing or
+screen capture fails, Shelly falls back to dim and explains how to enable them:
+
+    # npm install
+    py -3 -m pip install Pillow
+    # or, if Shelly uses the "python" launcher
+    python -m pip install Pillow
+
+    # pipx install
+    pipx inject shelly Pillow
+
+Python package installs can use `pip install "shelly[frosted]"`.
 
 Press Ctrl+Alt+Space to show or hide it, or Esc to hide it or cancel a
 question. Enter runs a command; results and questions appear below the box.

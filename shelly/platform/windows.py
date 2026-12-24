@@ -41,6 +41,14 @@ class WindowsPlatform(Platform):
         except OSError as error:
             raise PlatformError(f"I couldn't find the current monitor: {error}") from error
 
+    def overlay_monitor_bounds(self, x: int, y: int) -> tuple[int, int, int, int]:
+        from .windows_overlay import monitor_bounds
+
+        try:
+            return monitor_bounds(x, y)
+        except OSError as error:
+            raise PlatformError(f"I couldn't find the current monitor: {error}") from error
+
     def detect_apps(self) -> list[InstalledApp]:
         apps: dict[str, InstalledApp] = {}
         self._detect_registry_apps(apps)

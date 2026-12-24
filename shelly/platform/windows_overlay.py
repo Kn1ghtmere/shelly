@@ -13,7 +13,8 @@ import time
 import uuid
 from ctypes import wintypes
 from pathlib import Path
-from typing import Callable
+from types import ModuleType
+from typing import Any, Callable
 
 from .base import OverlayHotkey, PlatformError
 
@@ -29,12 +30,180 @@ _NO_WINDOW = getattr(subprocess, "CREATE_NO_WINDOW", 0x08000000)
 _DETACHED_PROCESS = getattr(subprocess, "DETACHED_PROCESS", 0x00000008)
 _START_TIMEOUT = 8.0
 _TOKEN_PATTERN = re.compile(r"^[0-9a-f]{32}$")
+_SWP_NOZORDER = 0x0004
+_SWP_NOACTIVATE = 0x0010
 _AUTOSTART_KEY = r"Software\Microsoft\Windows\CurrentVersion\Run"
 _AUTOSTART_VALUE = "ShellyOverlay"
+_OVERLAY_THEMES = ("frosted", "mist", "dim")
+_OVERLAY_THEME_OPTIONS = "'frosted', 'mist', or 'dim'"
 
 
 def _config_dir() -> Path:
     return Path.home() / ".shelly"
+
+
+def get_overlay_theme(config_dir: str | Path | None = None) -> str:
+    theme_path = (Path(config_dir) if config_dir is not None else _config_dir()) / (
+        "overlay-theme"
+    )
+    try:
+        theme = theme_path.read_text(encoding="ascii").strip().casefold()
+    except FileNotFoundError:
+        return "frosted"
+    except (OSError, UnicodeError) as error:
+        raise PlatformError(f"I couldn't read the saved overlay theme: {error}") from error
+    if theme not in _OVERLAY_THEMES:
+        raise PlatformError(
+            f"The saved overlay theme is invalid. Choose {_OVERLAY_THEME_OPTIONS}."
+        )
+    return theme
+
+
+def set_overlay_theme(
+    theme: str, config_dir: str | Path | None = None
+) -> tuple[bool, str]:
+    if not sys.platform.startswith("win"):
+        return False, "Overlay themes aren't supported on this platform yet."
+    theme = theme.casefold()
+    if theme not in _OVERLAY_THEMES:
+        return False, f"Choose {_OVERLAY_THEME_OPTIONS} for the overlay theme."
+    theme_path = (Path(config_dir) if config_dir is not None else _config_dir()) / (
+        "overlay-theme"
+    )
+    try:
+        theme_path.parent.mkdir(parents=True, exist_ok=True)
+        theme_path.write_text(theme, encoding="ascii")
+    except OSError as error:
+        return False, f"I couldn't save the overlay theme: {error}"
+    return True, f"Overlay theme set to {theme}."
+
+
+def load_overlay_imaging() -> (
+    tuple[ModuleType, ModuleType, ModuleType, ModuleType, ModuleType] | None
+):
+    try:
+        from PIL import Image, ImageEnhance, ImageFilter, ImageGrab, ImageTk
+    except (ImportError, OSError):
+        return None
+    return Image, ImageEnhance, ImageFilter, ImageGrab, ImageTk
+
+
+def capture_overlay_backdrop(
+    imaging: tuple[ModuleType, ModuleType, ModuleType, ModuleType, ModuleType],
+    bounds: tuple[int, int, int, int],
+    *,
+    master: object,
+    theme: str,
+) -> object:
+    if theme not in {"frosted", "mist"}:
+        raise ValueError("Only frosted and mist themes capture a backdrop.")
+    image, image_enhance, image_filter, image_grab, image_tk = imaging
+    left, top, right, bottom = bounds
+    width, height = right - left, bottom - top
+    if width <= 0 or height <= 0:
+        raise ValueError("The current monitor has invalid dimensions.")
+
+    screenshot = image_grab.grab(bbox=bounds, all_screens=True)
+    resampling = getattr(image, "Resampling", image)
+    small = screenshot.resize(
+        (max(1, width // 4), max(1, height // 4)), resampling.LANCZOS
+    )
+    if theme == "frosted":
+        radius = max(1.75, min(width, height) / 224)
+    else:
+        radius = max(0.5, min(width, height) / 1024)
+    blurred = small.filter(image_filter.GaussianBlur(radius=radius))
+    if theme == "frosted":
+        styled = image_enhance.Brightness(blurred).enhance(0.89)
+    else:
+        source = blurred.convert("RGB")
+        haze = image.new("RGB", source.size, (205, 220, 238))
+        styled = image.blend(source, haze, 0.12)
+    backdrop = styled.resize((width, height), resampling.BILINEAR)
+    return image_tk.PhotoImage(backdrop, master=master)
+
+
+def enable_per_monitor_dpi_awareness() -> None:
+    if not sys.platform.startswith("win"):
+        return
+    try:
+        user32 = ctypes.WinDLL("user32", use_last_error=True)
+        set_context = getattr(user32, "SetProcessDpiAwarenessContext", None)
+        if set_context is not None:
+            set_context.argtypes = [wintypes.HANDLE]
+            set_context.restype = wintypes.BOOL
+            if set_context(ctypes.c_void_p(-4)):
+                return
+            get_context = getattr(user32, "GetThreadDpiAwarenessContext", None)
+            get_awareness = getattr(user32, "GetAwarenessFromDpiAwarenessContext", None)
+            if get_context is not None and get_awareness is not None:
+                get_context.restype = wintypes.HANDLE
+                get_awareness.argtypes = [wintypes.HANDLE]
+                get_awareness.restype = ctypes.c_int
+                if get_awareness(get_context()) == 2:
+                    return
+
+        shcore = ctypes.WinDLL("shcore", use_last_error=True)
+        set_process_awareness = shcore.SetProcessDpiAwareness
+        set_process_awareness.argtypes = [ctypes.c_int]
+        set_process_awareness.restype = ctypes.c_long
+        result = set_process_awareness(2)
+        if result == 0:
+            return
+        if result & 0xFFFFFFFF == 0x80070005:
+            get_process_awareness = shcore.GetProcessDpiAwareness
+            awareness = ctypes.c_int()
+            get_process_awareness.argtypes = [
+                wintypes.HANDLE,
+                ctypes.POINTER(ctypes.c_int),
+            ]
+            get_process_awareness.restype = ctypes.c_long
+            if get_process_awareness(None, ctypes.byref(awareness)) == 0:
+                if awareness.value == 2:
+                    return
+        raise PlatformError(
+            "I couldn't enable per-monitor display scaling for the overlay "
+            f"(Windows error 0x{result & 0xFFFFFFFF:08x})."
+        )
+    except (AttributeError, OSError) as error:
+        raise PlatformError(
+            f"I couldn't enable per-monitor display scaling for the overlay: {error}"
+        ) from error
+
+
+def place_overlay_window(
+    window: Any, x: int, y: int, width: int, height: int
+) -> None:
+    if not sys.platform.startswith("win"):
+        raise PlatformError("The Shelly overlay isn't supported on this platform yet.")
+    window.geometry(f"{width}x{height}")
+    window.update_idletasks()
+    try:
+        user32 = ctypes.WinDLL("user32", use_last_error=True)
+        set_window_pos = user32.SetWindowPos
+        set_window_pos.argtypes = [
+            wintypes.HWND,
+            wintypes.HWND,
+            wintypes.INT,
+            wintypes.INT,
+            wintypes.INT,
+            wintypes.INT,
+            wintypes.UINT,
+        ]
+        set_window_pos.restype = wintypes.BOOL
+        frame = int(window.frame(), 0)
+        if not set_window_pos(
+            frame,
+            None,
+            x,
+            y,
+            width,
+            height,
+            _SWP_NOZORDER | _SWP_NOACTIVATE,
+        ):
+            raise OSError(ctypes.get_last_error(), "SetWindowPos failed")
+    except (AttributeError, OSError) as error:
+        raise PlatformError(f"I couldn't position the overlay window: {error}") from error
 
 
 def _lock_path(config_dir: Path | None = None) -> Path:
@@ -513,7 +682,7 @@ class _WindowsOverlayApi:
     def post_quit(self, thread_id: int) -> bool:
         return bool(self.user32.PostThreadMessageW(thread_id, _WM_QUIT, 0, 0))
 
-    def monitor_work_area(self, x: int, y: int) -> tuple[int, int, int, int]:
+    def _monitor_info(self, x: int, y: int) -> _MONITORINFO:
         monitor = self.user32.MonitorFromPoint(_POINT(x, y), 2)
         if not monitor:
             raise OSError(ctypes.get_last_error(), "MonitorFromPoint failed")
@@ -521,7 +690,14 @@ class _WindowsOverlayApi:
         info.cbSize = ctypes.sizeof(info)
         if not self.user32.GetMonitorInfoW(monitor, ctypes.byref(info)):
             raise OSError(ctypes.get_last_error(), "GetMonitorInfoW failed")
-        rect = info.rcWork
+        return info
+
+    def monitor_bounds(self, x: int, y: int) -> tuple[int, int, int, int]:
+        rect = self._monitor_info(x, y).rcMonitor
+        return rect.left, rect.top, rect.right, rect.bottom
+
+    def monitor_work_area(self, x: int, y: int) -> tuple[int, int, int, int]:
+        rect = self._monitor_info(x, y).rcWork
         return rect.left, rect.top, rect.right, rect.bottom
 
 
@@ -633,3 +809,7 @@ class WindowsHotkeyListener(OverlayHotkey):
 
 def monitor_work_area(x: int, y: int) -> tuple[int, int, int, int]:
     return _WindowsOverlayApi().monitor_work_area(x, y)
+
+
+def monitor_bounds(x: int, y: int) -> tuple[int, int, int, int]:
+    return _WindowsOverlayApi().monitor_bounds(x, y)

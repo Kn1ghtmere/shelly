@@ -99,3 +99,6 @@ class Platform:
 
     def overlay_work_area(self, x: int, y: int) -> tuple[int, int, int, int]:
         raise PlatformError("The Shelly overlay isn't supported on this platform yet.")
+
+    def overlay_monitor_bounds(self, x: int, y: int) -> tuple[int, int, int, int]:
+        raise PlatformError("The Shelly overlay isn't supported on this platform yet.")

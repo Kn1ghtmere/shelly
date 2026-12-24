@@ -32,6 +32,12 @@ def main(argv: list[str] | None = None) -> int:
                 ok, message = overlay_autostart(arguments[2].casefold())
                 print(message)
                 return 0 if ok else 1
+            if len(arguments) == 3 and arguments[1].casefold() == "theme":
+                from ..platform.windows_overlay import set_overlay_theme
+
+                ok, message = set_overlay_theme(arguments[2].casefold())
+                print(message)
+                return 0 if ok else 1
             if (
                 len(arguments) == 3
                 and arguments[1] == "--background"
@@ -42,7 +48,8 @@ def main(argv: list[str] | None = None) -> int:
             if len(arguments) != 1:
                 print(
                     "Usage: shelly overlay [start | stop | autostart on | "
-                    "autostart off | autostart status]"
+                    "autostart off | autostart status | "
+                    "theme frosted | theme mist | theme dim]"
                 )
                 return 2
             from .overlay import run_overlay

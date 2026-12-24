@@ -3,6 +3,7 @@ import sys
 import threading
 import time
 from pathlib import Path
+from types import SimpleNamespace
 
 import pytest
 
@@ -15,6 +16,25 @@ from shelly.platform import windows_overlay
 from shelly.platform.windows_overlay import WindowsHotkeyListener
 from shelly.ui import overlay
 from shelly.ui import terminal
+
+_get_overlay_theme = windows_overlay.get_overlay_theme
+_enable_per_monitor_dpi_awareness = windows_overlay.enable_per_monitor_dpi_awareness
+_place_overlay_window = windows_overlay.place_overlay_window
+
+
+@pytest.fixture(autouse=True)
+def fake_overlay_runtime(monkeypatch):
+    monkeypatch.setattr(windows_overlay, "enable_per_monitor_dpi_awareness", lambda: None)
+    monkeypatch.setattr(windows_overlay, "load_overlay_imaging", lambda: None)
+    monkeypatch.setattr(windows_overlay, "get_overlay_theme", lambda *_args: "dim")
+    monkeypatch.setattr(
+        windows_overlay,
+        "place_overlay_window",
+        lambda window, x, y, width, height: (
+            window.geometry(f"{width}x{height}{x:+d}{y:+d}"),
+            window.update_idletasks(),
+        ),
+    )
 
 
 class FakeHotkeyApi:
@@ -84,10 +104,16 @@ class FakeOverlayHotkey(OverlayHotkey):
 
 
 class FakeOverlayPlatform(plat.Platform):
-    def __init__(self, work_area=(100, 50, 1100, 850)):
+    def __init__(
+        self,
+        work_area=(100, 50, 1100, 850),
+        monitor_bounds=(100, 50, 1100, 850),
+    ):
         self.work_area = work_area
+        self.monitor_bounds = monitor_bounds
         self.hotkey = None
         self.work_area_queries = []
+        self.monitor_queries = []
 
     def create_overlay_hotkey(self, on_hotkey):
         self.hotkey = FakeOverlayHotkey(on_hotkey)
@@ -97,19 +123,28 @@ class FakeOverlayPlatform(plat.Platform):
         self.work_area_queries.append((x, y))
         return self.work_area
 
+    def overlay_monitor_bounds(self, x, y):
+        self.monitor_queries.append((x, y))
+        return self.monitor_bounds
+
 
 class FakeEntry:
-    def __init__(self, window):
+    def __init__(self, window, **kwargs):
         self.window = window
         self.focus_count = 0
         self.value = ""
         self.bindings = {}
+        self.options = kwargs
 
     def pack(self, **kwargs):
         self.pack_options = kwargs
 
+    def configure(self, **kwargs):
+        self.options.update(kwargs)
+
     def focus_set(self):
         self.focus_count += 1
+        self.window.winfo_toplevel().current_focus = self
 
     def bind(self, event, callback):
         self.bindings[event] = callback
@@ -129,25 +164,68 @@ class FakeEntry:
     def icursor(self, index):
         self.cursor = index
 
+    def winfo_toplevel(self):
+        return self.window.winfo_toplevel()
+
 
 class FakeFrame:
-    def __init__(self, _parent):
+    def __init__(self, parent, **kwargs):
+        self.parent = parent
         self.packed = False
+        self.options = kwargs
+        self.pack_options = {}
+
+    def pack(self, **kwargs):
+        self.packed = True
+        self.pack_options = kwargs
+
+    def configure(self, **kwargs):
+        self.options.update(kwargs)
+
+    def winfo_toplevel(self):
+        return self.parent.winfo_toplevel()
+
+class FakeCanvas:
+    def __init__(self, _parent, **kwargs):
+        self.options = kwargs
+        self.polygons = []
+        self.window_options = {}
 
     def pack(self, **_kwargs):
-        self.packed = True
+        pass
 
+    def configure(self, **kwargs):
+        self.options.update(kwargs)
+
+    def delete(self, _tag):
+        self.polygons.clear()
+
+    def create_polygon(self, *points, **kwargs):
+        self.polygons.append((points, kwargs))
+
+    def create_window(self, *_args, **kwargs):
+        self.window_options = kwargs
+        return 1
+
+    def coords(self, *_args):
+        pass
+
+    def itemconfigure(self, _item, **kwargs):
+        self.window_options.update(kwargs)
 
 class FakeText:
-    def __init__(self, _parent, **kwargs):
+    def __init__(self, parent, **kwargs):
+        self.parent = parent
         self.content = ""
         self.state = kwargs.get("state")
+        self.options = kwargs
         self.see_calls = []
         self.y_scroll_command = None
         self.scroll_actions = []
         self.fraction = (0.0, 1.0)
 
     def configure(self, **kwargs):
+        self.options.update(kwargs)
         if "state" in kwargs:
             self.state = kwargs["state"]
         if "yscrollcommand" in kwargs:
@@ -191,6 +269,9 @@ class FakeText:
         if self.y_scroll_command is not None:
             self.y_scroll_command(*self.fraction)
 
+    def winfo_toplevel(self):
+        return self.parent.winfo_toplevel()
+
     def mark_set(self, name, index):
         self.scroll_actions.append(("mark", name, index))
 
@@ -212,8 +293,10 @@ class FakeScrollbar:
 class FakeLabel:
     def __init__(self, _parent, **kwargs):
         self.text = kwargs.get("text", "")
+        self.options = kwargs
 
     def configure(self, **kwargs):
+        self.options.update(kwargs)
         if "text" in kwargs:
             self.text = kwargs["text"]
 
@@ -230,12 +313,21 @@ class FakeWindow:
         self.lift_count = 0
         self.focus_count = 0
         self.protocols = {}
+        self.options = {}
+        self.update_count = 0
+        self.current_focus = None
 
     def title(self, value):
         self.title_value = value
 
+    def overrideredirect(self, value):
+        self.overrideredirect_value = value
+
     def attributes(self, *values):
         self.attributes_set.append(values)
+
+    def configure(self, **kwargs):
+        self.options.update(kwargs)
 
     def bind(self, event, callback):
         self.bindings[event] = callback
@@ -260,9 +352,22 @@ class FakeWindow:
 
     def focus_force(self):
         self.focus_count += 1
+        self.current_focus = self
+
+    def focus_get(self):
+        return self.current_focus
+
+    def winfo_toplevel(self):
+        return self
 
     def update_idletasks(self):
-        pass
+        self.update_count += 1
+
+    def winfo_id(self):
+        return 42
+
+    def frame(self):
+        return "0x1234"
 
 
 class FakeRoot:
@@ -271,13 +376,20 @@ class FakeRoot:
     ):
         self.platform = platform
         self.window = FakeWindow()
+        self.backdrop = FakeWindow()
+        self.toplevel_count = 0
         self.entry = None
         self.output = None
         self.hint = None
+        self.canvas = None
+        self.frames = []
+        self.pointer_x = 620
+        self.pointer_y = 310
         self.after_callback = None
         self.destroyed = False
         self.quit_called = False
         self.mainloop_error = None
+        self.idle_update_count = 0
         self.mainloop_action = mainloop_action
         self.loop_step = loop_step
         self.stop_when = stop_when
@@ -289,11 +401,17 @@ class FakeRoot:
     def after(self, _milliseconds, callback):
         self.after_callback = callback
 
+    def after_idle(self, callback):
+        callback()
+
+    def update_idletasks(self):
+        self.idle_update_count += 1
+
     def winfo_pointerx(self):
-        return 620
+        return self.pointer_x
 
     def winfo_pointery(self):
-        return 310
+        return self.pointer_y
 
     def quit(self):
         self.quit_called = True
@@ -321,15 +439,18 @@ class FakeRoot:
         self.platform.hotkey.press()
         self.after_callback()
         assert self.window.visible
-        assert self.window.geometry_value == "440x56+380+422"
+        assert self.backdrop.visible
+        assert self.window.geometry_value == "600x112+300+394"
         self.platform.hotkey.press()
         self.after_callback()
         assert not self.window.visible
+        assert not self.backdrop.visible
         self.platform.hotkey.press()
         self.after_callback()
         assert self.window.visible
         assert self.window.bindings["<Escape>"](None) == "break"
         assert not self.window.visible
+        assert not self.backdrop.visible
         assert self.entry.bindings["<Return>"](None) == "break"
         assert not self.window.visible
 
@@ -356,14 +477,21 @@ class FakeTk:
         return self.root
 
     def Toplevel(self, _root):
-        return self.root.window
+        self.root.toplevel_count += 1
+        return self.root.window if self.root.toplevel_count == 1 else self.root.backdrop
 
-    def Entry(self, window):
-        self.root.entry = FakeEntry(window)
+    def Entry(self, window, **kwargs):
+        self.root.entry = FakeEntry(window, **kwargs)
         return self.root.entry
 
-    def Frame(self, parent):
-        return FakeFrame(parent)
+    def Frame(self, parent, **kwargs):
+        frame = FakeFrame(parent, **kwargs)
+        self.root.frames.append(frame)
+        return frame
+
+    def Canvas(self, parent, **kwargs):
+        self.root.canvas = FakeCanvas(parent, **kwargs)
+        return self.root.canvas
 
     def Text(self, parent, **kwargs):
         self.root.output = FakeText(parent, **kwargs)
@@ -374,6 +502,9 @@ class FakeTk:
         return self.root.scrollbar
 
     def Label(self, parent, **kwargs):
+        if parent is self.root.backdrop:
+            self.root.backdrop_label = FakeLabel(parent, **kwargs)
+            return self.root.backdrop_label
         self.root.hint = FakeLabel(parent, **kwargs)
         return self.root.hint
 
@@ -387,6 +518,12 @@ def attach_overlay(system, monkeypatch):
     monkeypatch.setattr(
         system,
         "overlay_work_area",
+        lambda _x, _y: (100, 50, 1100, 850),
+        raising=False,
+    )
+    monkeypatch.setattr(
+        system,
+        "overlay_monitor_bounds",
         lambda _x, _y: (100, 50, 1100, 850),
         raising=False,
     )
@@ -671,7 +808,18 @@ def test_foreground_overlay_runtime_stop_closes_ui():
     assert tk.root.quit_called
 
 
-def test_overlay_toggles_centered_window_and_esc_hides_it():
+@pytest.mark.parametrize("theme", ("frosted", "mist", "dim"))
+def test_overlay_toggles_centered_window_and_esc_hides_it(theme, monkeypatch):
+    monkeypatch.setattr(windows_overlay, "get_overlay_theme", lambda: theme)
+    if theme in {"frosted", "mist"}:
+        monkeypatch.setattr(
+            windows_overlay, "load_overlay_imaging", lambda: (object(),)
+        )
+        monkeypatch.setattr(
+            windows_overlay,
+            "capture_overlay_backdrop",
+            lambda *_args, **_kwargs: object(),
+        )
     system = FakeOverlayPlatform()
     tk = FakeTk(system)
 
@@ -679,10 +827,97 @@ def test_overlay_toggles_centered_window_and_esc_hides_it():
 
     assert system.hotkey.started and system.hotkey.stopped
     assert system.work_area_queries == [(620, 310), (620, 310)]
+    assert system.monitor_queries == [(620, 310), (620, 310)]
+    assert tk.root.window.overrideredirect_value
+    assert tk.root.entry.options["font"] == ("Segoe UI", 15)
+    assert tk.root.canvas is None
+    assert tk.root.window.options["bg"] == "#1b1d22"
+    assert tk.root.entry.options["bg"] == "#292c32"
+    assert tk.root.entry.options["fg"] == "#f2f3f5"
+    assert tk.root.entry.options["highlightthickness"] == 0
+    assert tk.root.output.options["highlightthickness"] == 0
     assert tk.root.window.attributes_set == [("-topmost", True)]
     assert tk.root.entry.focus_count == 2
     assert tk.root.window.focus_count == 2
     assert tk.root.destroyed
+
+
+def test_backdrop_click_hides_box_and_backdrop_together():
+    system = FakeOverlayPlatform()
+
+    def reveal_then_click_backdrop(root):
+        system.hotkey.press()
+        root.after_callback()
+        assert root.window.visible and root.backdrop.visible
+        assert root.backdrop.bindings["<Button-1>"](None) == "break"
+
+    tk = FakeTk(
+        system,
+        mainloop_action=reveal_then_click_backdrop,
+        stop_when=lambda root: not root.window.visible and not root.backdrop.visible,
+    )
+
+    assert overlay.run_overlay(system, tk) == 0
+    assert not tk.root.window.visible
+    assert not tk.root.backdrop.visible
+
+
+def test_focus_leaving_overlay_hides_box_and_backdrop_together():
+    system = FakeOverlayPlatform()
+
+    def reveal_then_switch_app(root):
+        system.hotkey.press()
+        root.after_callback()
+        assert root.window.visible and root.backdrop.visible
+        root.window.current_focus = root.output
+        root.window.bindings["<FocusOut>"](None)
+        assert root.window.visible and root.backdrop.visible
+        root.window.current_focus = None
+        root.window.bindings["<FocusOut>"](None)
+
+    tk = FakeTk(
+        system,
+        mainloop_action=reveal_then_switch_app,
+        stop_when=lambda root: not root.window.visible and not root.backdrop.visible,
+    )
+
+    assert overlay.run_overlay(system, tk) == 0
+    assert not tk.root.window.visible
+    assert not tk.root.backdrop.visible
+
+
+def test_overlay_output_resize_keeps_monitor_center_and_entry_focus(monkeypatch):
+    system = FakeOverlayPlatform()
+    system.work_area = (100, 50, 1100, 850)
+
+    def run_list(_command, settle, *, on_result):
+        result = Result.success("safe result")
+        on_result(Intent("say"), result)
+        settle(result)
+
+    monkeypatch.setattr(overlay, "run_chain", run_list)
+
+    def reveal_and_submit(root):
+        system.hotkey.press()
+        root.after_callback()
+        system.work_area = (1100, 100, 2100, 900)
+        root.entry.value = "list"
+        root.entry.bindings["<Return>"](None)
+
+    tk = FakeTk(
+        system,
+        mainloop_action=reveal_and_submit,
+        stop_when=lambda root: "safe result" in root.output.content,
+    )
+
+    assert overlay.run_overlay(system, tk) == 0
+
+    assert tk.root.window.geometry_value == "600x340+300+280"
+    assert system.work_area_queries == [(620, 310)]
+    assert tk.root.output.content == "safe result\n"
+    assert tk.root.entry.value == ""
+    assert tk.root.entry.focus_count == 2
+    assert tk.root.window.update_count >= 2
 
 
 def test_overlay_ctrl_c_stops_listener_and_closes_window():
@@ -747,6 +982,424 @@ def test_terminal_overlay_lifecycle_commands(monkeypatch, capsys, action, runner
 
     assert terminal.main(["overlay", action]) == 0
     assert capsys.readouterr().out.strip() == expected[1]
+
+
+def test_overlay_theme_defaults_and_persists(monkeypatch, tmp_path):
+    monkeypatch.setattr(windows_overlay.sys, "platform", "win32")
+
+    assert _get_overlay_theme(tmp_path) == "frosted"
+    ok, message = windows_overlay.set_overlay_theme("DIM", tmp_path)
+
+    assert ok
+    assert message == "Overlay theme set to dim."
+    assert _get_overlay_theme(tmp_path) == "dim"
+
+    ok, message = windows_overlay.set_overlay_theme("MIST", tmp_path)
+
+    assert ok
+    assert message == "Overlay theme set to mist."
+    assert _get_overlay_theme(tmp_path) == "mist"
+
+    for unsupported in ("rain", "box"):
+        ok, message = windows_overlay.set_overlay_theme(unsupported, tmp_path)
+        assert not ok
+        assert all(name in message for name in ("frosted", "mist", "dim"))
+        assert _get_overlay_theme(tmp_path) == "mist"
+
+
+def test_interactive_shell_overlay_theme_command(monkeypatch, tmp_path):
+    monkeypatch.setattr(windows_overlay.sys, "platform", "win32")
+    monkeypatch.setattr(windows_overlay, "_config_dir", lambda: tmp_path)
+
+    result = run_line("overlay theme mist")
+
+    assert result is not None and result.ok
+    assert result.message == "Overlay theme set to mist."
+    assert _get_overlay_theme(tmp_path) == "mist"
+
+    result = run_line("overlay theme rain")
+
+    assert result is not None and not result.ok
+    assert all(name in result.message for name in ("frosted", "mist", "dim"))
+    assert _get_overlay_theme(tmp_path) == "mist"
+
+
+@pytest.mark.parametrize("theme", ("frosted", "mist", "dim"))
+def test_terminal_overlay_theme_command(monkeypatch, capsys, theme):
+    calls = []
+    monkeypatch.setattr(
+        windows_overlay,
+        "set_overlay_theme",
+        lambda selected: calls.append(selected) or (True, f"theme {selected}"),
+    )
+
+    assert terminal.main(["overlay", "theme", theme.upper()]) == 0
+
+    assert calls == [theme]
+    assert capsys.readouterr().out.strip() == f"theme {theme}"
+
+
+def test_overlay_theme_command_reopens_after_hiding_and_keeps_state(
+    work, fake, monkeypatch, tmp_path
+):
+    attach_overlay(fake, monkeypatch)
+    child = work / "child"
+    child.mkdir()
+    captured_themes = []
+    config_dir = tmp_path / "config"
+    monkeypatch.setattr(windows_overlay.sys, "platform", "win32")
+    monkeypatch.setattr(windows_overlay, "_config_dir", lambda: config_dir)
+    monkeypatch.setattr(
+        windows_overlay,
+        "get_overlay_theme",
+        lambda: _get_overlay_theme(config_dir),
+    )
+    monkeypatch.setattr(
+        windows_overlay, "load_overlay_imaging", lambda: (object(),)
+    )
+
+    def capture_backdrop(*_args, **kwargs):
+        master = kwargs["master"]
+        assert not master.window.visible
+        assert not master.backdrop.visible
+        if kwargs["theme"] == "mist":
+            assert master.idle_update_count > 0
+        captured_themes.append(kwargs["theme"])
+        return object()
+
+    monkeypatch.setattr(
+        windows_overlay, "capture_overlay_backdrop", capture_backdrop
+    )
+
+    stage = 0
+
+    def reveal_and_go_to_child(root):
+        fake.hotkey.press()
+        root.after_callback()
+        root.entry.value = "go child"
+        root.entry.bindings["<Return>"](None)
+
+    def advance(root):
+        nonlocal stage
+        if stage == 0 and "Now in" in root.output.content:
+            root.entry.value = "overlay theme mist"
+            root.entry.bindings["<Return>"](None)
+            stage = 1
+        elif stage == 1 and "Overlay theme set to mist." in root.output.content:
+            assert root.window.visible
+            assert root.backdrop.visible
+            assert root.window.current_focus is root.entry
+            root.entry.bindings["<Up>"](None)
+            assert root.entry.value == "overlay theme mist"
+            root.entry.bindings["<Up>"](None)
+            assert root.entry.value == "go child"
+            root.entry.bindings["<Down>"](None)
+            assert root.entry.value == "overlay theme mist"
+            root.entry.bindings["<Down>"](None)
+            assert root.entry.value == ""
+            root.theme_reopened = True
+            stage = 2
+
+    tk = FakeTk(
+        fake,
+        mainloop_action=reveal_and_go_to_child,
+        loop_step=advance,
+        stop_when=lambda root: stage == 2,
+    )
+
+    assert overlay.run_overlay(fake, tk) == 0
+
+    assert captured_themes == ["frosted", "mist"]
+    assert tk.root.window.visible
+    assert tk.root.backdrop.visible
+    assert Path.cwd() == child
+
+
+def test_invalid_overlay_theme_does_not_hide_or_reopen(monkeypatch, tmp_path):
+    system = FakeOverlayPlatform()
+    captured_themes = []
+    config_dir = tmp_path / "config"
+    monkeypatch.setattr(windows_overlay.sys, "platform", "win32")
+    monkeypatch.setattr(windows_overlay, "_config_dir", lambda: config_dir)
+    monkeypatch.setattr(
+        windows_overlay,
+        "get_overlay_theme",
+        lambda: _get_overlay_theme(config_dir),
+    )
+    monkeypatch.setattr(
+        windows_overlay, "load_overlay_imaging", lambda: (object(),)
+    )
+
+    def capture_backdrop(*_args, **kwargs):
+        captured_themes.append(kwargs["theme"])
+        assert not kwargs["master"].window.visible
+        assert not kwargs["master"].backdrop.visible
+        return object()
+
+    monkeypatch.setattr(
+        windows_overlay, "capture_overlay_backdrop", capture_backdrop
+    )
+
+    def reveal_and_submit_invalid_theme(root):
+        system.hotkey.press()
+        root.after_callback()
+        root.entry.value = "overlay theme rain"
+        root.entry.bindings["<Return>"](None)
+
+    tk = FakeTk(
+        system,
+        mainloop_action=reveal_and_submit_invalid_theme,
+        stop_when=lambda root: "Choose 'frosted'" in root.output.content,
+    )
+
+    assert overlay.run_overlay(system, tk) == 0
+
+    assert captured_themes == ["frosted"]
+    assert tk.root.window.visible
+    assert tk.root.backdrop.visible
+    assert tk.root.window.current_focus is tk.root.entry
+    assert _get_overlay_theme(config_dir) == "frosted"
+
+
+@pytest.mark.parametrize("theme", ("frosted", "mist"))
+def test_overlay_backdrop_captures_downscaled_monitor_screenshot(theme):
+    operations = []
+
+    class FakeImage:
+        def __init__(self, size):
+            self.size = size
+
+        def resize(self, size, resample):
+            operations.append(("resize", size, resample))
+            return FakeImage(size)
+
+        def filter(self, blur):
+            operations.append(("filter", blur))
+            return self
+
+        def convert(self, mode):
+            operations.append(("convert", mode))
+            return FakeImage(self.size)
+
+    class FakeImageGrab:
+        @staticmethod
+        def grab(**kwargs):
+            operations.append(("grab", kwargs))
+            return FakeImage((1920, 1080))
+
+    class FakeBrightness:
+        def __init__(self, image):
+            self.image = image
+
+        def enhance(self, factor):
+            operations.append(("brightness", factor))
+            return self.image
+
+    resampling = SimpleNamespace(LANCZOS="lanczos", BILINEAR="bilinear")
+    image_enhance = SimpleNamespace(Brightness=FakeBrightness)
+    image_filter = SimpleNamespace(GaussianBlur=lambda radius: ("blur", radius))
+    image = SimpleNamespace(
+        Resampling=resampling,
+        new=lambda mode, size, color: (
+            operations.append(("new", mode, size, color)) or FakeImage(size)
+        ),
+        blend=lambda source, haze, alpha: (
+            operations.append(("blend", source.size, haze.size, alpha))
+            or FakeImage(source.size)
+        ),
+    )
+    image_tk = SimpleNamespace(PhotoImage=lambda source, master: (source, master))
+    bounds = (-1920, 0, 0, 1080)
+    master = object()
+
+    photo, photo_master = windows_overlay.capture_overlay_backdrop(
+        (image, image_enhance, image_filter, FakeImageGrab, image_tk),
+        bounds,
+        master=master,
+        theme=theme,
+    )
+
+    assert photo.size == (1920, 1080)
+    assert photo_master is master
+    expected = [
+        ("grab", {"bbox": bounds, "all_screens": True}),
+        ("resize", (480, 270), "lanczos"),
+    ]
+    if theme == "frosted":
+        expected.extend(
+            [
+                ("filter", ("blur", 1080 / 224)),
+                ("brightness", 0.89),
+            ]
+        )
+    else:
+        expected.extend(
+            [
+                ("filter", ("blur", 1080 / 1024)),
+                ("convert", "RGB"),
+                ("new", "RGB", (480, 270), (205, 220, 238)),
+                ("blend", (480, 270), (480, 270), 0.12),
+            ]
+        )
+    expected.append(("resize", (1920, 1080), "bilinear"))
+    assert operations == expected
+
+
+def test_native_monitor_bounds_use_pointer_monitor_with_negative_origin():
+    api = object.__new__(windows_overlay._WindowsOverlayApi)
+    pointer_calls = []
+
+    def monitor_from_point(point, _flags):
+        pointer_calls.append((point.x, point.y))
+        return 7
+
+    def get_monitor_info(monitor, info_pointer):
+        assert monitor == 7
+        info = windows_overlay.ctypes.cast(
+            info_pointer,
+            windows_overlay.ctypes.POINTER(windows_overlay._MONITORINFO),
+        ).contents
+        info.rcMonitor.left = -1920
+        info.rcMonitor.top = 0
+        info.rcMonitor.right = 0
+        info.rcMonitor.bottom = 1080
+        info.rcWork.left = -1920
+        info.rcWork.top = 40
+        info.rcWork.right = 0
+        info.rcWork.bottom = 1080
+        return True
+
+    api.user32 = SimpleNamespace(
+        MonitorFromPoint=monitor_from_point,
+        GetMonitorInfoW=get_monitor_info,
+    )
+
+    assert api.monitor_bounds(-900, 300) == (-1920, 0, 0, 1080)
+    assert api.monitor_work_area(-900, 300) == (-1920, 40, 0, 1080)
+    assert pointer_calls == [(-900, 300), (-900, 300)]
+
+
+def test_dpi_awareness_requests_per_monitor_v2(monkeypatch):
+    monkeypatch.setattr(windows_overlay.sys, "platform", "win32")
+    calls = []
+
+    class FakeWindowsFunction:
+        def __call__(self, context):
+            calls.append(context.value)
+            return True
+
+    user32 = SimpleNamespace(
+        SetProcessDpiAwarenessContext=FakeWindowsFunction()
+    )
+    monkeypatch.setattr(
+        windows_overlay.ctypes, "WinDLL", lambda *_args, **_kwargs: user32
+    )
+
+    _enable_per_monitor_dpi_awareness()
+
+    assert calls == [windows_overlay.ctypes.c_void_p(-4).value]
+
+
+def test_overlay_window_uses_absolute_native_monitor_coordinates(monkeypatch):
+    monkeypatch.setattr(windows_overlay.sys, "platform", "win32")
+    calls = []
+
+    class FakeWindowsFunction:
+        def __call__(self, *args):
+            calls.append(args)
+            return True
+
+    user32 = SimpleNamespace(SetWindowPos=FakeWindowsFunction())
+    monkeypatch.setattr(
+        windows_overlay.ctypes, "WinDLL", lambda *_args, **_kwargs: user32
+    )
+    window = FakeWindow()
+
+    _place_overlay_window(window, -1920, 0, 1920, 1080)
+
+    assert window.geometry_value == "1920x1080"
+    assert calls == [
+        (0x1234, None, -1920, 0, 1920, 1080, 0x0004 | 0x0010)
+    ]
+
+
+@pytest.mark.parametrize("theme", ("frosted", "mist"))
+def test_image_theme_falls_back_to_dim_when_pillow_is_missing(
+    monkeypatch, capsys, theme
+):
+    monkeypatch.setattr(windows_overlay, "get_overlay_theme", lambda: theme)
+    system = FakeOverlayPlatform(monitor_bounds=(-1920, 0, 0, 1080))
+    tk = FakeTk(
+        system,
+        mainloop_action=lambda root: (
+            system.hotkey.press(),
+            root.after_callback(),
+        ),
+        stop_when=lambda root: (
+            f"{theme.title()} theme unavailable" in root.output.content
+        ),
+    )
+
+    assert overlay.run_overlay(system, tk) == 0
+
+    assert tk.root.backdrop.geometry_value == "1920x1080-1920+0"
+    assert tk.root.backdrop.visible
+    assert f"{theme.title()} theme unavailable" in tk.root.output.content
+    assert "Pillow isn't installed" in tk.root.output.content
+    assert "py -3 -m pip install Pillow" in tk.root.output.content
+    assert "pipx inject shelly Pillow" in tk.root.output.content
+    assert tk.root.backdrop.attributes_set[-1] == ("-alpha", 0.31)
+    assert capsys.readouterr().out == ""
+
+
+@pytest.mark.parametrize("theme", ("frosted", "mist"))
+def test_image_theme_capture_failure_falls_back_to_dim(monkeypatch, theme):
+    monkeypatch.setattr(windows_overlay, "get_overlay_theme", lambda: theme)
+    monkeypatch.setattr(windows_overlay, "load_overlay_imaging", lambda: (object(),))
+
+    def fail_capture(*_args, **_kwargs):
+        raise OSError("screen unavailable")
+
+    monkeypatch.setattr(windows_overlay, "capture_overlay_backdrop", fail_capture)
+    system = FakeOverlayPlatform()
+    tk = FakeTk(
+        system,
+        mainloop_action=lambda root: (
+            system.hotkey.press(),
+            root.after_callback(),
+        ),
+        stop_when=lambda root: "screen unavailable" in root.output.content,
+    )
+
+    assert overlay.run_overlay(system, tk) == 0
+
+    assert "screen unavailable" in tk.root.output.content
+    assert "pipx inject shelly Pillow" in tk.root.output.content
+    assert tk.root.backdrop.attributes_set[-1] == ("-alpha", 0.31)
+
+
+def test_dim_theme_does_not_capture_a_screenshot(monkeypatch):
+    monkeypatch.setattr(windows_overlay, "get_overlay_theme", lambda: "dim")
+    monkeypatch.setattr(
+        windows_overlay,
+        "capture_overlay_backdrop",
+        lambda *_args, **_kwargs: pytest.fail("dim theme must not capture"),
+    )
+    system = FakeOverlayPlatform()
+    tk = FakeTk(
+        system,
+        mainloop_action=lambda root: (
+            system.hotkey.press(),
+            root.after_callback(),
+        ),
+        stop_when=lambda root: root.window.visible,
+    )
+
+    assert overlay.run_overlay(system, tk) == 0
+
+    assert tk.root.backdrop.visible
+    assert tk.root.backdrop.attributes_set[-1] == ("-alpha", 0.31)
+    assert tk.root.output.content == ""
 
 
 class FakeRegistryKey:
@@ -952,7 +1605,8 @@ def test_terminal_overlay_rejects_extra_arguments(capsys):
     assert terminal.main(["overlay", "extra"]) == 2
     assert capsys.readouterr().out.strip() == (
         "Usage: shelly overlay [start | stop | autostart on | "
-        "autostart off | autostart status]"
+        "autostart off | autostart status | "
+        "theme frosted | theme mist | theme dim]"
     )
 
 
@@ -961,10 +1615,7 @@ def test_overlay_help_topic_is_available():
 
     assert result.ok
     assert "Ctrl+Alt+Space" in result.message
-
-
-def test_overlay_geometry_supports_negative_monitor_coordinates():
-    assert overlay._geometry(440, 56, -800, -120) == "440x56-800-120"
+    assert "mist" in result.message
 
 
 def test_overlay_runs_slow_command_in_background_and_blocks_second_submission(
@@ -1148,6 +1799,7 @@ def test_successful_open_hides_overlay_without_showing_result(
     )
 
     assert overlay.run_overlay(fake, tk) == 0
+    assert not tk.root.backdrop.visible
     assert not tk.root.window.visible
     assert fake.urls == ["https://www.youtube.com"]
     assert "Opened" not in tk.root.output.content
